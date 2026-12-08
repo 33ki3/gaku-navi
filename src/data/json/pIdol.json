@@ -59,6 +59,10 @@
   {
     "cards": [
       {
+        "name": "標",
+        "released_at": "2026-12-08"
+      },
+      {
         "name": "「ねえ、言っちゃうよ。」",
         "released_at": "2026-08-17"
       },
@@ -565,6 +569,10 @@
   },
   {
     "cards": [
+      {
+        "name": "標",
+        "released_at": "2026-12-08"
+      },
       {
         "name": "SUGAR FLAVOR",
         "released_at": "2026-06-15"

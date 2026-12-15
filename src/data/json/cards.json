@@ -26058,5 +26058,210 @@
       }
     },
     "skill_card": null
+  },
+  {
+    "name": "楽しく悩もう",
+    "rarity": "sr",
+    "plan": "logic",
+    "type": "vocal",
+    "parameter_type": "vocal",
+    "source": "gacha",
+    "release_date": "2026/12/15",
+    "abilities": [
+      {
+        "name_key": "parameter_bonus",
+        "trigger_key": "vo_parameter_bonus",
+        "parameter_type": "vocal",
+        "values": {},
+        "is_percentage": true,
+        "is_parameter_bonus": true
+      },
+      {
+        "name_key": "sp_lesson_end",
+        "trigger_key": "vo_sp_lesson_end",
+        "parameter_type": "vocal",
+        "values": {}
+      },
+      {
+        "name_key": "support_rate",
+        "trigger_key": "support_rate",
+        "values": {},
+        "is_percentage": true,
+        "skip_calculation": true
+      },
+      {
+        "name_key": "class_work_end",
+        "trigger_key": "class_work_end",
+        "parameter_type": "vocal",
+        "values": {}
+      },
+      {
+        "name_key": "motivation_card_acquire",
+        "trigger_key": "motivation_card_acquire",
+        "parameter_type": "vocal",
+        "values": {}
+      },
+      {
+        "name_key": "event_boost",
+        "trigger_key": "event_boost",
+        "values": {},
+        "is_percentage": true,
+        "is_event_boost": true
+      }
+    ],
+    "events": [
+      {
+        "release": "initial",
+        "effect_type": "p_item",
+        "title": ""
+      },
+      {
+        "release": "lv20",
+        "effect_type": "param_boost",
+        "param_type": "vocal",
+        "param_value": 15,
+        "title": ""
+      }
+    ],
+    "p_item": {
+      "name": "じっくり材料調達",
+      "rarity": "sr",
+      "memory": "non_memorizable",
+      "effect": {
+        "trigger": {
+          "key": "class_work_end"
+        },
+        "condition": {
+          "key": "param_gte",
+          "param": "vocal",
+          "threshold": 400
+        },
+        "body": [
+          {
+            "key": "param_up",
+            "param": "vocal",
+            "value": 15
+          }
+        ],
+        "limit": {
+          "key": "per_produce",
+          "count": 3
+        }
+      },
+      "boost": {
+        "trigger_key": "class_work_end",
+        "parameter_type": "vocal",
+        "value": 15,
+        "max_count": 3
+      }
+    },
+    "skill_card": null
+  },
+  {
+    "name": "いらっしゃい、りんちゃん",
+    "rarity": "ssr",
+    "plan": "logic",
+    "type": "visual",
+    "parameter_type": "visual",
+    "source": "gacha",
+    "release_date": "2026/12/15",
+    "abilities": [
+      {
+        "name_key": "parameter_bonus",
+        "trigger_key": "vi_parameter_bonus",
+        "parameter_type": "visual",
+        "values": {},
+        "is_percentage": true,
+        "is_parameter_bonus": true
+      },
+      {
+        "name_key": "sp_lesson_end",
+        "trigger_key": "vi_sp_lesson_end",
+        "parameter_type": "visual",
+        "values": {}
+      },
+      {
+        "name_key": "support_rate",
+        "trigger_key": "support_rate",
+        "values": {},
+        "is_percentage": true,
+        "skip_calculation": true
+      },
+      {
+        "name_key": "skill_enhance",
+        "trigger_key": "skill_enhance",
+        "parameter_type": "visual",
+        "values": {}
+      },
+      {
+        "name_key": "activity_supply_gift",
+        "trigger_key": "activity_supply_gift",
+        "parameter_type": "visual",
+        "values": {}
+      },
+      {
+        "name_key": "event_boost",
+        "trigger_key": "event_boost",
+        "values": {},
+        "is_percentage": true,
+        "is_event_boost": true
+      }
+    ],
+    "events": [
+      {
+        "release": "initial",
+        "effect_type": "p_item",
+        "title": ""
+      },
+      {
+        "release": "lv20",
+        "effect_type": "param_boost",
+        "param_type": "visual",
+        "param_value": 20,
+        "title": ""
+      },
+      {
+        "release": "lv40",
+        "effect_type": "card_enhance",
+        "title": ""
+      }
+    ],
+    "p_item": {
+      "name": "ぴったり手土産",
+      "rarity": "ssr",
+      "memory": "non_memorizable",
+      "effect": {
+        "trigger": {
+          "key": "logic_skill_acquire"
+        },
+        "condition": {
+          "key": "param_gte",
+          "param": "visual",
+          "threshold": 400
+        },
+        "body": [
+          {
+            "key": "param_up",
+            "param": "visual",
+            "value": 30
+          },
+          {
+            "key": "pp_gain",
+            "value": 10
+          }
+        ],
+        "limit": {
+          "key": "per_produce",
+          "count": 2
+        }
+      },
+      "boost": {
+        "trigger_key": "logic_skill_acquire",
+        "parameter_type": "visual",
+        "value": 30,
+        "max_count": 2
+      }
+    },
+    "skill_card": null
   }
 ]

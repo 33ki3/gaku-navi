@@ -837,6 +837,12 @@ export const ActionIdType = {
   BasicCardChange: 'basic_card_change',
   /** スキルカード獲得 */
   SkillAcquire: 'skill_acquire',
+  /** センスのスキルカード獲得 */
+  SenseSkillAcquire: 'sense_skill_acquire',
+  /** ロジックのスキルカード獲得 */
+  LogicSkillAcquire: 'logic_skill_acquire',
+  /** アノマリーのスキルカード獲得 */
+  AnomalySkillAcquire: 'anomaly_skill_acquire',
   /** メンタルスキル獲得 */
   MSkillAcquire: 'm_skill_acquire',
   /** アクティブスキル獲得 */
@@ -1090,6 +1096,12 @@ export const TriggerKeyType = {
   BasicCardChange: 'basic_card_change',
   /** スキルカード獲得 */
   SkillAcquire: 'skill_acquire',
+  /** センスのスキルカード獲得 */
+  SenseSkillAcquire: 'sense_skill_acquire',
+  /** ロジックのスキルカード獲得 */
+  LogicSkillAcquire: 'logic_skill_acquire',
+  /** アノマリーのスキルカード獲得 */
+  AnomalySkillAcquire: 'anomaly_skill_acquire',
   /** メンタルスキル獲得 */
   MSkillAcquire: 'm_skill_acquire',
   /** アクティブスキル獲得 */
@@ -1734,6 +1746,12 @@ export const EffectTemplateKeyType = {
   RemoveLessonLimit: 'remove_lesson_limit',
   /** スキルカード獲得時 */
   SkillAcquire: 'skill_acquire',
+  /** センスのスキルカード獲得時 */
+  SenseSkillAcquire: 'sense_skill_acquire',
+  /** ロジックのスキルカード獲得時 */
+  LogicSkillAcquire: 'logic_skill_acquire',
+  /** アノマリーのスキルカード獲得時 */
+  AnomalySkillAcquire: 'anomaly_skill_acquire',
   /** メンタルスキルカード獲得時 */
   MSkillAcquire: 'm_skill_acquire',
   /** アクティブスキルカード獲得時 */

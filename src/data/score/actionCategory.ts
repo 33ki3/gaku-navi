@@ -74,6 +74,9 @@ const data: ActionGroupEntry[] = [
       { id: ActionIdType.FullPowerCardAcquire, label: 'score.action.full_power_acquire' },
       { id: ActionIdType.FullPowerCardAcquire8, label: 'score.action.full_power_acquire_8' },
       { id: ActionIdType.ConsultSkillCardAcquire, label: 'score.action.consult_skill_card_acquire' },
+      { id: ActionIdType.SenseSkillAcquire, label: 'score.action.sense_acquire' },
+      { id: ActionIdType.LogicSkillAcquire, label: 'score.action.logic_acquire' },
+      { id: ActionIdType.AnomalySkillAcquire, label: 'score.action.anomaly_acquire' },
     ],
   },
   {

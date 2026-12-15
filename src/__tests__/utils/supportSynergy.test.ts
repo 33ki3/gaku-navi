@@ -36,6 +36,9 @@ function makeCard(
 
 describe('supportSynergy', () => {
   it.each([
+    [enums.EffectTemplateKeyType.SenseSkillAcquire, enums.ActionIdType.SenseSkillAcquire, 2],
+    [enums.EffectTemplateKeyType.LogicSkillAcquire, enums.ActionIdType.LogicSkillAcquire, 2],
+    [enums.EffectTemplateKeyType.AnomalySkillAcquire, enums.ActionIdType.AnomalySkillAcquire, 2],
     [enums.EffectTemplateKeyType.SpLessonEnd, enums.ActionIdType.SpLesson, 3],
     [enums.EffectTemplateKeyType.SpLesson20, enums.ActionIdType.SpLesson20, 2],
     [enums.EffectTemplateKeyType.OutingEnd, enums.ActionIdType.Outing, 2],
@@ -53,17 +56,26 @@ describe('supportSynergy', () => {
     expect(provided[enums.ActionIdType.PDrinkAcquire]).toBe(count)
   })
 
-  it('キーワード系スキルカード獲得トリガーを対応する獲得回数へ変換する', () => {
+  it.each([
+    [enums.EffectKeywordType.Vitality, enums.ActionIdType.VitalityCardAcquire],
+    [enums.EffectKeywordType.GoodCondition, enums.ActionIdType.GoodConditionCardAcquire],
+    [enums.EffectKeywordType.Concentration, enums.ActionIdType.ConcentrationCardAcquire],
+    [enums.EffectKeywordType.GoodImpression, enums.ActionIdType.GoodImpressionCardAcquire],
+    [enums.EffectKeywordType.Motivation, enums.ActionIdType.MotivationCardAcquire],
+    [enums.EffectKeywordType.Aggressive, enums.ActionIdType.AggressiveCardAcquire],
+    [enums.EffectKeywordType.Reserve, enums.ActionIdType.ReserveCardAcquire],
+    [enums.EffectKeywordType.FullPower, enums.ActionIdType.FullPowerCardAcquire],
+  ] as const)('%sのスキルカード獲得時に対応する獲得回数を使う', (keyword, actionId) => {
     const card = makeCard({
       trigger: {
         key: enums.EffectTemplateKeyType.KeywordCardAcquire,
-        keyword: enums.EffectKeywordType.Reserve,
+        keyword,
       },
       body: [{ key: enums.EffectTemplateKeyType.RandomPdrinkCount, count: 1 }],
     })
 
     const provided = getProvidedActions(card, {
-      actionCounts: { [enums.ActionIdType.ReserveCardAcquire]: 4 },
+      actionCounts: { [actionId]: 4 },
     })
 
     expect(provided[enums.ActionIdType.PDrinkAcquire]).toBe(4)

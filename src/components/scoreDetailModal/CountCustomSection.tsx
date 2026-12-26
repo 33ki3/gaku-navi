@@ -11,7 +11,7 @@ import { LinkedActionGroups, TriggerActionMap, getActionCategory } from '../../d
 import type { SupportCard } from '../../types/card'
 import type { ActionIdType } from '../../types/enums'
 import { isActionId } from '../../utils/domainValueValidation'
-import { getProvidedActions } from '../../utils/supportSynergy'
+import { getPItemActionLimits, getProvidedActions } from '../../utils/supportSynergy'
 import { SpinnerInput } from '../ui/SpinnerInput'
 
 /** サポート別の回数調整と表示データ */
@@ -64,18 +64,20 @@ export function CountCustomSection({
   // サポートが提供するアクション回数を取得する（イベント・Pアイテム由来）
   // スケジュール由来の回数も含めて、サポートが提供する回数を計算する
   const providedEntries = useMemo(() => {
-    const provided = getProvidedActions(card, { actionCounts: autoCounts })
+    const provided = getProvidedActions(card, { actionCounts: autoCounts, pItemCount: pItemCountCustom })
+    const limits = getPItemActionLimits(card, provided)
     // 保存データ由来の未知IDを画面へ渡さず、既知のアクションだけ回数調整対象にする
     return Object.entries(provided)
       .filter((entry): entry is [ActionIdType, number] => isActionId(entry[0]))
       .map(([actionId, autoCount]) => ({
         actionId,
         autoCount: autoCount ?? 0,
+        itemLimit: limits[actionId],
       }))
-  }, [card, autoCounts])
+  }, [card, autoCounts, pItemCountCustom])
 
   // 汎用アクションの提供回数を、特化アクションの上限として引き継ぐ
-  // 例: skill_enhanceが3回なら、m_skill_enhanceとa_skill_enhanceの合計を3回以下にする
+  // 例: skill_enhanceが3回なら、m_skill_enhanceとa_skill_enhanceをそれぞれ3回以下にする
   const linkedGroupLimitMap = useMemo(() => {
     const map: Partial<Record<ActionIdType, number>> = {}
     const providedMap = Object.fromEntries(providedEntries.map((e) => [e.actionId, e.autoCount]))
@@ -98,8 +100,7 @@ export function CountCustomSection({
     if (!actionId) return null
     const rawAutoCount = autoCounts[actionId] ?? 0
     const maxCount = card.p_item.boost.max_count
-    // Pアイテムに発動回数の指定がある場合は自動カウントの下限にし、Pアイテムの発動回数を初期値として表示する
-    const autoCount = maxCount !== undefined ? Math.max(rawAutoCount, maxCount) : rawAutoCount
+    const autoCount = Math.min(rawAutoCount, maxCount ?? Infinity)
     return { actionId, autoCount, maxCount, name: card.p_item.name }
   }, [card, autoCounts])
 
@@ -114,10 +115,11 @@ export function CountCustomSection({
           <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
             {t('ui.header.self_trigger_count')}
           </div>
-          {providedEntries.map(({ actionId, autoCount }) => {
+          {providedEntries.map(({ actionId, autoCount, itemLimit }) => {
             const label = getActionCategory(actionId)!.label
             const abilityMax = abilityMaxCounts[actionId]
-            const currentValue = selfTriggerCustom[actionId] ?? autoCount
+            // 一時的に発動回数が減っても保存値は残し、発動可能な回数に戻ったら再び使う
+            const currentValue = Math.min(selfTriggerCustom[actionId] ?? autoCount, itemLimit ?? Infinity)
             const isCustomized = actionId in selfTriggerCustom
             // 発動回数の入力上限を計算する
             // アビリティ上限からスケジュール分を差し引き、残りの範囲に収める
@@ -127,8 +129,8 @@ export function CountCustomSection({
             const abilityLimit =
               abilityMax !== undefined ? Math.min(abilityMax, Math.max(0, abilityMax - scheduleBase)) : undefined
             // 特化アクションは汎用アクションの提供回数を超えられない
-            // 例: 汎用が3回なら、特化2種の合計も3回以下にする
-            const linkedGroupLimit = linkedGroupLimitMap[actionId]
+            // 例: 汎用が3回なら、特化2種はそれぞれ3回以下にする
+            const linkedGroupLimit = itemLimit ?? linkedGroupLimitMap[actionId]
             const maxCount =
               abilityLimit !== undefined && linkedGroupLimit !== undefined
                 ? Math.min(abilityLimit, linkedGroupLimit)

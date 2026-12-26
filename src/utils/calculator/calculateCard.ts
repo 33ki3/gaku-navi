@@ -16,7 +16,8 @@ import type {
   SupportCard,
 } from '../../types/card'
 import type { ActionIdType, TriggerKeyType, UncapType } from '../../types/enums'
-import { getProvidedActions } from '../supportSynergy'
+import * as enums from '../../types/enums'
+import { getPItemActionLimits, getProvidedActions, resolvePItemTriggerActionId } from '../supportSynergy'
 import { getSelfAcquisitionBonus, parseEventParameterBoost, parsePItemParameterBoost } from './events'
 import { parseAbility } from './helpers'
 import { calculateParameterBonus } from './parameterBonus'
@@ -96,7 +97,14 @@ export function calculateCardParameter(
 
   // サポートがイベントでスキルカードやPアイテムを提供する場合、
   // 対応する獲得系トリガーに +1 される（自分自身のイベントも発動回数に含む）
-  const selfBonus = includeSelfTrigger ? getSelfAcquisitionBonus(card, actionCounts) : {}
+  const selfBonus = includeSelfTrigger ? getSelfAcquisitionBonus(card, actionCounts, pItemCountCustom) : {}
+
+  const pItemBoosts = includePItem ? parsePItemParameterBoost(card) : []
+  const selfProvidedActions =
+    pItemBoosts.length > 0 || selfBonusCustom
+      ? getProvidedActions(card, { includeSelfTrigger, includePItem, actionCounts, pItemCount: pItemCountCustom })
+      : {}
+  const limits = selfBonusCustom ? getPItemActionLimits(card, selfProvidedActions) : {}
 
   const parsedAbilities = card.abilities.map((a) => parseAbility(a, uncap))
 
@@ -154,7 +162,9 @@ export function calculateCardParameter(
     const extraCount = extraEventCounts[actionId] ?? 0
     const baseSelfBonus = selfBonus[actionId] ?? 0
     const effectiveSelfBonus =
-      selfBonusCustom && actionId in selfBonusCustom ? selfBonusCustom[actionId]! : baseSelfBonus
+      selfBonusCustom?.[actionId] !== undefined
+        ? Math.min(selfBonusCustom[actionId], limits[actionId] ?? Infinity)
+        : baseSelfBonus
     let totalCount = baseCount + extraCount + effectiveSelfBonus
 
     // 自動カウント回数を記録する（回数調整なしの値）
@@ -199,11 +209,6 @@ export function calculateCardParameter(
   }
 
   // Pアイテムによるパラメータ上昇を処理する
-  const pItemBoosts = includePItem ? parsePItemParameterBoost(card) : []
-  // Pアイテム自身の発動条件に、このカードが提供するイベントやPアイテムの回数を加える
-  // 回数調整が指定された場合は、後続でその値を優先して置き換える
-  const selfProvidedActions =
-    pItemBoosts.length > 0 ? getProvidedActions(card, { includeSelfTrigger, includePItem, actionCounts }) : {}
   for (const boost of pItemBoosts) {
     // Pアイテム発動回数の回数調整があれば回数を置換する
     const boostActionId = resolveActionId(boost.triggerKey)
@@ -220,20 +225,8 @@ export function calculateCardParameter(
       autoCounts[boostActionId] = rawCount
     }
 
-    let totalCount: number
-    if (pItemCountCustom && boostActionId in pItemCountCustom) {
-      totalCount = pItemCountCustom[boostActionId]!
-    } else if (card.p_item?.provided_action_ids && boost.maxCount !== null) {
-      // ユーザー定義カードの場合、発動回数上限を既定の最小値として扱う
-      totalCount = Math.max(rawCount, boost.maxCount)
-    } else {
-      totalCount = rawCount
-    }
-
-    // 回数上限があれば制限する
-    if (boost.maxCount !== null && totalCount > boost.maxCount) {
-      totalCount = boost.maxCount
-    }
+    const count = pItemCountCustom?.[boostActionId] ?? rawCount
+    const totalCount = boost.maxCount === null ? count : Math.min(count, boost.maxCount)
 
     // Pアイテムの上昇量 = 1回あたりの値 × トリガー回数（小数切り捨て）
     const total = totalCount > 0 ? Math.floor(boost.value * totalCount) : 0
@@ -257,6 +250,13 @@ export function calculateCardParameter(
         total,
       })
     }
+  }
+
+  // パラメータ上昇を持たないPアイテムでも、調整欄で発動条件の回数を参照できるようにする
+  const effect = card.p_item?.effect
+  if (effect && (!effect.limit || effect.limit.key === enums.EffectTemplateKeyType.PerProduce)) {
+    const trigger = resolvePItemTriggerActionId(effect)
+    if (trigger) autoCounts[trigger] ??= actionCounts[trigger] ?? 0
   }
 
   // 入力モードを問わず、各上昇機会のボーナスを切り捨てて合算する

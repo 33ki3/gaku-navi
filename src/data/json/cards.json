@@ -22942,9 +22942,6 @@
         "parameter_type": "visual",
         "value": 10,
         "max_count": 2
-      },
-      "provided_action_ids": {
-        "skill_acquire": 1
       }
     },
     "skill_card": null
@@ -24109,10 +24106,7 @@
       },
       "actions": [
         "delete"
-      ],
-      "provided_action_ids": {
-        "skill_acquire": 1
-      }
+      ]
     },
     "skill_card": null
   },
@@ -25300,7 +25294,10 @@
           "key": "per_produce",
           "count": 2
         }
-      }
+      },
+      "actions": [
+        "enhance"
+      ]
     },
     "skill_card": null
   },
@@ -26261,6 +26258,230 @@
         "value": 30,
         "max_count": 2
       }
+    },
+    "skill_card": null
+  },
+  {
+    "name": "我々に不可能はないッ！",
+    "rarity": "ssr",
+    "plan": "logic",
+    "type": "vocal",
+    "parameter_type": "vocal",
+    "source": "event",
+    "is_event_source": true,
+    "source_detail": "年末の初星学園事件簿",
+    "release_date": "2026/12/26",
+    "abilities": [
+      {
+        "name_key": "initial_stat",
+        "trigger_key": "vo_initial_stat",
+        "parameter_type": "vocal",
+        "values": {},
+        "is_initial_stat": true
+      },
+      {
+        "name_key": "sp_lesson_rate",
+        "trigger_key": "vo_sp_lesson_rate",
+        "parameter_type": "vocal",
+        "values": {},
+        "is_percentage": true,
+        "skip_calculation": true
+      },
+      {
+        "name_key": "support_rate",
+        "trigger_key": "support_rate",
+        "values": {},
+        "is_percentage": true,
+        "skip_calculation": true
+      },
+      {
+        "name_key": "sp_lesson_end",
+        "trigger_key": "vo_sp_lesson_end",
+        "parameter_type": "vocal",
+        "values": {}
+      },
+      {
+        "name_key": "class_work_end",
+        "trigger_key": "class_work_end",
+        "parameter_type": "vocal",
+        "values": {}
+      },
+      {
+        "name_key": "event_boost",
+        "trigger_key": "event_boost",
+        "values": {},
+        "is_percentage": true,
+        "is_event_boost": true
+      }
+    ],
+    "events": [
+      {
+        "release": "initial",
+        "effect_type": "p_item",
+        "title": ""
+      },
+      {
+        "release": "lv20",
+        "effect_type": "param_boost",
+        "param_type": "vocal",
+        "param_value": 20,
+        "title": ""
+      },
+      {
+        "release": "lv40",
+        "effect_type": "card_enhance",
+        "title": ""
+      }
+    ],
+    "p_item": {
+      "name": "極秘ミッションメモ",
+      "rarity": "ssr",
+      "memory": "non_memorizable",
+      "effect": {
+        "trigger": {
+          "key": "keyword_card_acquire",
+          "keyword": "motivation"
+        },
+        "condition": {
+          "key": "param_gte",
+          "param": "vocal",
+          "threshold": 700
+        },
+        "body": [
+          {
+            "key": "param_up",
+            "param": "vocal",
+            "value": 20
+          },
+          {
+            "key": "hp_recovery",
+            "value": 5
+          }
+        ],
+        "limit": {
+          "key": "per_produce",
+          "count": 2
+        }
+      },
+      "boost": {
+        "trigger_key": "motivation_card_acquire",
+        "parameter_type": "vocal",
+        "value": 20,
+        "max_count": 2
+      }
+    },
+    "skill_card": null
+  },
+  {
+    "name": "いたずらチャンス♪",
+    "rarity": "ssr",
+    "plan": "logic",
+    "type": "dance",
+    "parameter_type": "dance",
+    "source": "hatsuboshi_fes",
+    "release_date": "2026/12/26",
+    "abilities": [
+      {
+        "name_key": "parameter_bonus",
+        "trigger_key": "da_parameter_bonus",
+        "parameter_type": "dance",
+        "values": {},
+        "is_percentage": true,
+        "is_parameter_bonus": true
+      },
+      {
+        "name_key": "sp_lesson_end",
+        "trigger_key": "da_sp_lesson_end",
+        "parameter_type": "dance",
+        "values": {}
+      },
+      {
+        "name_key": "support_rate",
+        "trigger_key": "support_rate",
+        "values": {},
+        "is_percentage": true,
+        "skip_calculation": true
+      },
+      {
+        "name_key": "delete_count",
+        "trigger_key": "delete_count",
+        "parameter_type": "dance",
+        "values": {},
+        "max_count": 4
+      },
+      {
+        "name_key": "motivation_card_acquire",
+        "trigger_key": "motivation_card_acquire",
+        "parameter_type": "dance",
+        "values": {}
+      },
+      {
+        "name_key": "event_boost",
+        "trigger_key": "event_boost",
+        "values": {},
+        "is_percentage": true,
+        "is_event_boost": true
+      }
+    ],
+    "events": [
+      {
+        "release": "initial",
+        "effect_type": "p_item",
+        "title": ""
+      },
+      {
+        "release": "lv20",
+        "effect_type": "param_boost",
+        "param_type": "dance",
+        "param_value": 20,
+        "title": ""
+      },
+      {
+        "release": "lv40",
+        "effect_type": "card_enhance",
+        "title": ""
+      }
+    ],
+    "p_item": {
+      "name": "好き放題アレンジ♪",
+      "rarity": "ssr",
+      "memory": "non_memorizable",
+      "effect": {
+        "trigger": {
+          "key": "param_sp_lesson_end",
+          "param": "dance"
+        },
+        "condition": {
+          "key": "pp_gte",
+          "threshold": 200
+        },
+        "body": [
+          {
+            "key": "param_up",
+            "param": "dance",
+            "value": 35
+          },
+          {
+            "key": "select_delete"
+          },
+          {
+            "key": "select_skill_card_r_acquire"
+          }
+        ],
+        "limit": {
+          "key": "per_produce",
+          "count": 2
+        }
+      },
+      "boost": {
+        "trigger_key": "da_sp_lesson_end",
+        "parameter_type": "dance",
+        "value": 35,
+        "max_count": 2
+      },
+      "actions": [
+        "delete"
+      ]
     },
     "skill_card": null
   }

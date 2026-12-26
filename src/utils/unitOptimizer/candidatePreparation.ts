@@ -20,7 +20,7 @@ import type { OptimizeInput } from '../../types/unitOptimizer'
 import { calculateCardParameter } from '../calculator/calculateCard'
 import { parseAbility } from '../calculator/helpers'
 import { isActionId } from '../domainValueValidation'
-import { getProvidedActions } from '../supportSynergy'
+import { getAdjustedProvidedActions } from '../supportSynergy'
 import { getLockedRentalCardName } from '../unitCardSelection'
 import type { SpTypeEnumerateInput } from './combinatorics'
 import { countSpTypeConstrainedCombos } from './combinatorics'
@@ -181,42 +181,26 @@ function toParamIndex(parameterType: enums.ParameterType): number {
  * @param card - 対象サポート
  * @param scoreSettings - 自身の効果とPアイテムを点数へ含めるかの設定
  * @param effectiveCounts - アクション別発動回数の対応表
- * @param customSelfTrigger - サポート自身が提供するアクションの回数調整
+ * @param customData - サポートごとの提供アクションとPアイテム発動回数の調整
  * @returns 提供アクションベクトル
  */
 function buildProvidedActionsVec(
   card: SupportCard,
   scoreSettings: ScoreSettings,
   effectiveCounts: Partial<Record<enums.ActionIdType, number>>,
-  customSelfTrigger?: Partial<Record<enums.ActionIdType, number>>,
+  customData?: CardCustomData,
 ): Float64Array {
   // まずカード単体の提供アクション回数を算出する
-  const provided = getProvidedActions(card, {
-    includeSelfTrigger: scoreSettings.includeSelfTrigger,
-    includePItem: scoreSettings.includePItem,
-    actionCounts: effectiveCounts,
-  })
-
-  // ユーザー調整値があれば、同一連動グループの兄弟アクションへ差分を反映する
-  if (customSelfTrigger) {
-    for (const [actionId, customCount] of Object.entries(customSelfTrigger)) {
-      if (!isActionId(actionId)) continue
-      const aid = actionId
-      const autoCount = provided[aid] ?? 0
-      const diff = customCount - autoCount
-      if (diff !== 0) {
-        provided[aid] = Math.max(0, customCount)
-        const group = data.LinkedActionGroups.find((g) => g.includes(aid))
-        if (group) {
-          for (const sibling of group) {
-            if (sibling !== aid && provided[sibling] !== undefined) {
-              provided[sibling] = Math.max(0, (provided[sibling] ?? 0) + diff)
-            }
-          }
-        }
-      }
-    }
-  }
+  const provided = getAdjustedProvidedActions(
+    card,
+    {
+      includeSelfTrigger: scoreSettings.includeSelfTrigger,
+      includePItem: scoreSettings.includePItem,
+      actionCounts: effectiveCounts,
+      pItemCount: customData?.pItemCount,
+    },
+    customData?.selfTrigger,
+  )
 
   // アクションIDを決まった位置に置き、組み合わせ計算で
   // 同じ場所を参照できる配列へ変換する
@@ -310,7 +294,7 @@ export function createCandidateCard(input: CandidateCardInput): CandidateCard {
     customData?.pItemCount,
   )
   // 提供アクションはベクトル化して、組み合わせ評価を線形走査で済ませる
-  const providedActionsVec = buildProvidedActionsVec(card, scoreSettings, effectiveCounts, customData?.selfTrigger)
+  const providedActionsVec = buildProvidedActionsVec(card, scoreSettings, effectiveCounts, customData)
 
   return {
     card,

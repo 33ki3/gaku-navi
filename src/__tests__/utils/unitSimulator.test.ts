@@ -77,6 +77,27 @@ function makeSimulatorSettings(
 }
 
 describe('最適編成', () => {
+  it('美鈴からの贈り物のメンタル強化は保存値を維持しながらVoのSP回数に追従する', () => {
+    const provider = '今はあえて、背を向けて'
+    const selectedCards = [provider, 'ピューとシューの二重奏', 'ほっとけないクラスメイト']
+    const action = enums.ActionIdType
+    const selfTrigger = { [action.MSkillEnhance]: 2, [action.SkillEnhance]: 5 }
+    for (const count of [2, 1, 0, 2]) {
+      const result = evaluateManualUnit({
+        settings: makeSimulatorSettings(selectedCards),
+        scoreSettings: makeScoreSettings({ actionCounts: { [action.SpLessonVo]: count } }),
+        cardCountCustom: { [provider]: { selfTrigger } },
+        cardUncaps: {},
+        excludedCardNames: [],
+        allCards: AllCards,
+        cardByName,
+      })
+      expect(result?.members[0].result.autoCounts[action.SpLessonVo]).toBe(count)
+      expect(result?.members[1].supportSynergyDetail[enums.TriggerKeyType.MSkillEnhance] ?? 0).toBe(count)
+      expect(result?.members[2].supportSynergyDetail[enums.TriggerKeyType.SkillEnhance] ?? 0).toBe(count)
+    }
+  })
+
   it('カスタム行の丸めが単体・手動編成・最適編成で一致する', async () => {
     const cards: SupportCard[] = Array.from({ length: 6 }, (_, index) => ({
       ...AllCards[0],
@@ -634,55 +655,29 @@ describe('最適編成', () => {
       expect(customResult.totalScore).not.toBe(baseResult.totalScore)
     })
 
-    it('selfTrigger 回数調整が連動グループ内の関連アクションにも伝播する', () => {
-      // Pアイテムの削除アクション（delete/m_skill_delete/a_skill_delete）を同時に持つサポートを探す
-      const deleteProviderCard = AllCards.find((c) => {
-        const actions = c.p_item?.actions ?? []
-        return actions.includes(enums.PItemActionType.Delete as never)
-      })
-      if (!deleteProviderCard) return
-
-      const provided = getProvidedActions(deleteProviderCard)
-      const selfBonus = getSelfAcquisitionBonus(deleteProviderCard)
-
-      // 汎用 delete トリガーのアビリティを持つ受取サポートを探す
-      const receiverCard = AllCards.find(
-        (c) =>
-          c.name !== deleteProviderCard.name &&
-          c.abilities.some(
-            (a) => !a.skip_calculation && !a.is_percentage && a.trigger_key === enums.TriggerKeyType.Delete,
-          ),
-      )
-      if (!receiverCard) return
-
-      // delete が提供されていることを確認
-      if (!provided[enums.ActionIdType.Delete]) return
-
-      // サポートのアビリティが持つ具体的なselfBonusキー（a_skill_deleteなど）を探す
-      const selfBonusDeleteKey = (
-        [
-          enums.ActionIdType.ASkillDelete,
-          enums.ActionIdType.MSkillDelete,
-          enums.ActionIdType.Delete,
-        ] as enums.ActionIdType[]
-      ).find((aid) => (selfBonus[aid] ?? 0) > 0)
-      if (!selfBonusDeleteKey) return
-
-      // 回数調整なし
-      const baseResult = computeUnitSupportSynergy([deleteProviderCard, receiverCard])
-      const baseDeleteCount = baseResult.bonusMap.get(receiverCard.name)?.[enums.ActionIdType.Delete] ?? 0
-
-      // selfBonus の特定キーを 0 に回数調整 → 連動で delete も減るはず
-      const customCounts = {
-        [deleteProviderCard.name]: {
-          selfTrigger: { [selfBonusDeleteKey]: 0 },
-        },
+    it('メンタル強化の調整は他サポートが受け取る強化合計とアクティブ強化を変えない', () => {
+      const provider = AllCards.find((card) => card.name === 'いたずらチャンス♪')!
+      const action = enums.ActionIdType
+      const trigger = enums.TriggerKeyType
+      const ability = enums.AbilityNameKeyType
+      const receiver: SupportCard = {
+        ...provider,
+        name: '強化回数の受け手',
+        abilities: [
+          { name_key: ability.SkillEnhance, trigger_key: trigger.SkillEnhance, values: {} },
+          { name_key: ability.MSkillEnhance, trigger_key: trigger.MSkillEnhance, values: {} },
+          { name_key: ability.ASkillEnhance, trigger_key: trigger.ASkillEnhance, values: {} },
+        ],
       }
-      const customResult = computeUnitSupportSynergy([deleteProviderCard, receiverCard], customCounts)
-      const customDeleteCount = customResult.bonusMap.get(receiverCard.name)?.[enums.ActionIdType.Delete] ?? 0
+      const result = computeUnitSupportSynergy([provider, receiver], {
+        [provider.name]: { selfTrigger: { [action.MSkillEnhance]: 1 } },
+      })
 
-      // 連動により汎用 delete の受取回数も減ることを確認する
-      expect(customDeleteCount).toBeLessThan(baseDeleteCount)
+      expect(result.bonusMap.get(receiver.name)).toMatchObject({
+        [action.SkillEnhance]: 1,
+        [action.MSkillEnhance]: 1,
+        [action.ASkillEnhance]: 0,
+      })
     })
 
     it('サポート間連携の extraCount が max_count を超えない', () => {

@@ -88,12 +88,14 @@ export function parsePItemParameterBoost(card: SupportCard): PItemBoostEffect[] 
  * 3. 提供フラグとトリガーキーが一致する場合、追加回数 +1 する
  *
  * @param card - 対象のサポートカード
- * @param actionCounts - スケジュール由来のアクション回数（無制限Pアイテムの発動回数を求めるために使う）
+ * @param actionCounts - スケジュール由来のアクション回数
+ * @param pItemCount - カード別に指定されたPアイテム発動回数
  * @returns アクションID → 追加回数のマッピング
  */
 export function getSelfAcquisitionBonus(
   card: SupportCard,
   actionCounts?: Partial<Record<ActionIdType, number>>,
+  pItemCount?: Partial<Record<ActionIdType, number>>,
 ): Partial<Record<ActionIdType, number>> {
   const bonus: Partial<Record<ActionIdType, number>> = {}
 
@@ -104,7 +106,9 @@ export function getSelfAcquisitionBonus(
     card.events.some((e: SupportEvent) => types.includes(e.effect_type))
 
   const pActions = card.p_item?.actions ?? []
-  const pItemFireCount = card.p_item?.effect ? resolvePItemFireCount(card.p_item.effect, actionCounts) : 1
+  const pItemFireCount = card.p_item?.effect
+    ? resolvePItemFireCount(card.p_item.effect, actionCounts, card.p_item.boost?.trigger_key, pItemCount)
+    : 1
   // Pドリンク獲得個数（body内のrandom_pdrink_countのcountフィールド、なければ1）
   const pDrinkBodyCount =
     card.p_item?.effect?.body?.find((b) => b.key === enums.EffectTemplateKeyType.RandomPdrinkCount)?.count ?? 1
@@ -229,9 +233,6 @@ export function getSelfAcquisitionBonus(
   // 通常のPアイテム処理では拾えない入力なので、ユーザー定義カードだけここで補う
   if (card.p_item?.provided_action_ids) {
     const providedIds = card.p_item.provided_action_ids
-    const fireCount = card.p_item.effect
-      ? resolvePItemFireCount(card.p_item.effect, actionCounts, card.p_item.boost?.trigger_key)
-      : 1
     // 下位のアクション回数を上位のアクションへ合算した提供回数の対応表を作る
     const rolledUp: Partial<Record<ActionIdType, number>> = {}
     for (const [id, cnt] of Object.entries(providedIds)) {
@@ -251,7 +252,7 @@ export function getSelfAcquisitionBonus(
       if (!actionId) continue
       const cnt = rolledUp[actionId]
       if (cnt !== undefined && cnt > 0) {
-        bonus[actionId] = (bonus[actionId] ?? 0) + cnt * fireCount
+        bonus[actionId] = (bonus[actionId] ?? 0) + cnt * pItemFireCount
       }
     }
   }

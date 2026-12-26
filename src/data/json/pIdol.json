@@ -1,5 +1,6 @@
 [
   {
+    "idol_id": "saki",
     "cards": [
       {
         "name": "Agitato",
@@ -53,10 +54,10 @@
         "name": "わたしが一番！",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "saki"
+    ]
   },
   {
+    "idol_id": "temari",
     "cards": [
       {
         "name": "標",
@@ -106,11 +107,15 @@
         "name": "一匹狼",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "temari"
+    ]
   },
   {
+    "idol_id": "kotone",
     "cards": [
+      {
+        "name": "ガラクタロード",
+        "released_at": "2026-12-26"
+      },
       {
         "name": "GO MY WAY!!",
         "released_at": "2026-06-26"
@@ -151,10 +156,10 @@
         "name": "カワイイ♡はじめました",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "kotone"
+    ]
   },
   {
+    "idol_id": "tsubame",
     "cards": [
       {
         "name": "アンバランス",
@@ -180,10 +185,10 @@
         "name": "初志貫徹",
         "released_at": "2025-11-16"
       }
-    ],
-    "idol_id": "tsubame"
+    ]
   },
   {
+    "idol_id": "mao",
     "cards": [
       {
         "name": "アンバランス",
@@ -229,10 +234,10 @@
         "name": "はじまりはカッコよく",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "mao"
+    ]
   },
   {
+    "idol_id": "lilja",
     "cards": [
       {
         "name": "Agitato",
@@ -282,10 +287,10 @@
         "name": "一つ踏み出した先に",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "lilja"
+    ]
   },
   {
+    "idol_id": "china",
     "cards": [
       {
         "name": "ガラクタロード",
@@ -335,10 +340,10 @@
         "name": "胸を張って一歩ずつ",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "china"
+    ]
   },
   {
+    "idol_id": "sumika",
     "cards": [
       {
         "name": "標",
@@ -380,10 +385,10 @@
         "name": "夢へのリスタート",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "sumika"
+    ]
   },
   {
+    "idol_id": "hiro",
     "cards": [
       {
         "name": "め",
@@ -429,10 +434,10 @@
         "name": "一番向いてないこと",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "hiro"
+    ]
   },
   {
+    "idol_id": "sena",
     "cards": [
       {
         "name": "Roar",
@@ -478,10 +483,10 @@
         "name": "一番星",
         "released_at": "2024-11-16"
       }
-    ],
-    "idol_id": "sena"
+    ]
   },
   {
+    "idol_id": "misuzu",
     "cards": [
       {
         "name": "海奏ララバイ",
@@ -523,11 +528,15 @@
         "name": "ゆっくり、一歩ずつ",
         "released_at": "2025-05-16"
       }
-    ],
-    "idol_id": "misuzu"
+    ]
   },
   {
+    "idol_id": "ume",
     "cards": [
+      {
+        "name": "ガラクタロード",
+        "released_at": "2026-12-26"
+      },
       {
         "name": "Agitato",
         "released_at": "2026-09-30"
@@ -568,10 +577,10 @@
         "name": "アイドル、はじめっ！",
         "released_at": "2024-06-01"
       }
-    ],
-    "idol_id": "ume"
+    ]
   },
   {
+    "idol_id": "rinami",
     "cards": [
       {
         "name": "標",
@@ -621,8 +630,7 @@
         "name": "『私らしさ』のはじまり",
         "released_at": "2024-05-16"
       }
-    ],
-    "idol_id": "rinami"
+    ]
   },
   {
     "idol_id": "hiwatari",

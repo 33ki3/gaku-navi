@@ -40,6 +40,24 @@ describe('calculateCardParameter', () => {
   const emptyExtra: Partial<Record<ActionIdType, number>> = {}
   const zeroBonusBase = { vocal: 0, dance: 0, visual: 0 }
 
+  it.each([
+    [0, 0],
+    [1, 10],
+    [2, 20],
+    [3, 20],
+  ])('居眠り注意！は相談%d回でビジュアルを%d上げる', (consultCount, expected) => {
+    const card = AllCards.find((entry) => entry.p_item?.name === '居眠り注意！')!
+    const result = calculateCardParameter(
+      card,
+      enums.UncapType.Four,
+      { [enums.ActionIdType.Consult]: consultCount },
+      emptyExtra,
+      [zeroBonusBase],
+    )
+    const item = result.allAbilityDetails.find((detail) => detail.displayName === card.p_item?.name)
+    expect(item?.total).toBe(expected)
+  })
+
   it('アビリティもイベントもない場合は合計 0', () => {
     const card = makeCard()
     const result = calculateCardParameter(card, enums.UncapType.Zero, emptyActions, emptyExtra, [zeroBonusBase])
@@ -682,6 +700,44 @@ describe('calculateCardParameter', () => {
     // selfTrigger → SsrCardAcquire +1 → 10 * (2 + 1) = 30
     expect(result.abilityBoosts[0].count).toBe(3)
     expect(result.totalIncrease).toBe(30)
+  })
+
+  it.each([
+    [0, undefined, 0],
+    [1, undefined, 1],
+    [4, undefined, 3],
+    [2, 0, 0],
+    [1, 2, 2],
+    [1, 4, 3],
+  ] as const)('提供アクション付きPアイテムもレッスン%d回・手動指定%sで%d回発動する', (lessons, override, expected) => {
+    const card = makeCard({
+      p_item: {
+        name: 'テストアイテム',
+        rarity: enums.PItemRarityType.SR,
+        memory: enums.PItemMemoryType.NonMemorizable,
+        boost: {
+          trigger_key: enums.TriggerKeyType.VoLessonEnd,
+          parameter_type: enums.ParameterType.Vocal,
+          value: 6,
+          max_count: 3,
+        },
+        provided_action_ids: { [enums.ActionIdType.SkillAcquire]: 1 },
+      },
+    })
+    const action = enums.ActionIdType.LessonVo
+    const result = calculateCardParameter(
+      card,
+      enums.UncapType.Zero,
+      { [action]: lessons },
+      emptyExtra,
+      [zeroBonusBase],
+      true,
+      true,
+      undefined,
+      override === undefined ? undefined : { [action]: override },
+    )
+    expect(result.totalIncrease).toBe(6 * expected)
+    expect(result.autoCounts[action]).toBe(lessons)
   })
 
   it('Pアイテム max_count で回数が制限される', () => {

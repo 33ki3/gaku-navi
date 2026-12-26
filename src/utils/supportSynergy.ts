@@ -5,7 +5,7 @@
  * どれだけ増やすかを計算する
  */
 import * as scoreData from '../data/score'
-import type { CardCountCustom, PItemEffect, SupportCard, SupportEvent } from '../types/card'
+import type { ActionCounts, CardCountCustom, PItemEffect, SupportCard, SupportEvent } from '../types/card'
 import type { ActionIdType } from '../types/enums'
 import * as enums from '../types/enums'
 import type { SynergyProviderDetail } from '../types/unit'
@@ -18,7 +18,9 @@ interface ProvidedActionsOptions {
   /** Pアイテムによるアクション提供を含めるか（既定値: true） */
   includePItem?: boolean
   /** Pアイテムの発動回数を求めるために使うスケジュールのアクション回数 */
-  actionCounts?: Partial<Record<ActionIdType, number>>
+  actionCounts?: ActionCounts
+  /** カード別に指定されたPアイテム発動回数 */
+  pItemCount?: ActionCounts
 }
 
 /**
@@ -27,7 +29,7 @@ interface ProvidedActionsOptions {
  * @param effect - Pアイテムの効果データ
  * @returns 対応するアクションID（不明なトリガーの場合は null）
  */
-function resolvePItemTriggerActionId(effect: PItemEffect): ActionIdType | null {
+export function resolvePItemTriggerActionId(effect: PItemEffect): ActionIdType | null {
   const paramMap = scoreData.PItemTriggerActionMap[effect.trigger.key]
   if (!paramMap) return null
   if (typeof paramMap === 'string') return paramMap
@@ -37,48 +39,42 @@ function resolvePItemTriggerActionId(effect: PItemEffect): ActionIdType | null {
 }
 
 /**
- * スケジュール上のトリガー回数を解決する。未入力・未登録のトリガーは1回扱い
- *
- * @param triggerActionId - 回数を参照するアクションID
- * @param actionCounts - スケジュールから得たアクション回数
- * @returns Pアイテムの発動回数として使う値
- */
-function resolvePItemTriggerCount(
-  triggerActionId: ActionIdType | null,
-  actionCounts?: Partial<Record<ActionIdType, number>>,
-): number {
-  if (!triggerActionId || !actionCounts || !(triggerActionId in actionCounts)) return 1
-  return actionCounts[triggerActionId] ?? 0
-}
-
-/**
  * Pアイテム本体のプロデュース全体の発動回数を解決する
  *
  * - `per_lesson`: 1レッスンあたりの上限 × 対応するスケジュール回数
- * - `per_produce`: プロデュース全体の上限をそのまま使用
+ * - `per_produce`: 指定回数またはトリガー回数をプロデュース全体の上限まで使用
  * - 制限なし: 対応するスケジュール回数を使用
- * - 対応するスケジュール回数がない場合: 1回として扱う
+ * - 該当トリガーの回数が未指定・未対応の場合は、プロデュース上限があればその回数、なければ1回を使う
  *
  * @param effect - Pアイテムの効果データ
  * @param actionCounts - スケジュールから得たアクション回数
  * @param fallbackTriggerKey - Pアイテム側に対応表がない場合の発動条件
+ * @param pItemCount - カード別に指定されたPアイテム発動回数
  * @returns プロデュース全体での発動回数
  */
 export function resolvePItemFireCount(
   effect: PItemEffect,
   actionCounts?: Partial<Record<ActionIdType, number>>,
   fallbackTriggerKey?: enums.TriggerKeyType,
+  pItemCount?: ActionCounts,
 ): number {
   const triggerActionId =
     resolvePItemTriggerActionId(effect) ??
     (fallbackTriggerKey ? (scoreData.TriggerActionMap[fallbackTriggerKey] ?? null) : null)
-  const triggerCount = resolvePItemTriggerCount(triggerActionId, actionCounts)
+  const limit = effect.limit
+  if (limit?.key === enums.EffectTemplateKeyType.PerProduce && limit.count !== undefined) {
+    if (!triggerActionId || triggerActionId === enums.ActionIdType.Nothing) return limit.count
+    const count = pItemCount?.[triggerActionId] ?? actionCounts?.[triggerActionId] ?? limit.count
+    return Math.min(count, limit.count)
+  }
+
+  const triggerCount = triggerActionId ? (actionCounts?.[triggerActionId] ?? 1) : 1
 
   if (effect.limit?.key === enums.EffectTemplateKeyType.PerLesson) {
     return triggerCount * (effect.limit.count ?? 1)
   }
   if (effect.limit?.count !== undefined) return effect.limit.count
-  return triggerActionId ? triggerCount : 1
+  return triggerCount
 }
 
 /**
@@ -118,14 +114,17 @@ export function getProvidedActions(
   const { includeSelfTrigger = true, includePItem = true, actionCounts } = options ?? {}
   const provided: Partial<Record<ActionIdType, number>> = {}
 
+  const pItemFireCount = !includePItem
+    ? 0
+    : card.p_item?.effect
+      ? resolvePItemFireCount(card.p_item.effect, actionCounts, card.p_item.boost?.trigger_key, options?.pItemCount)
+      : 1
+
   // ユーザー定義サポートでは、入力された提供アクションの回数をそのまま使う
   if (card.p_item?.provided_action_ids && includePItem) {
-    const fireCount = card.p_item.effect
-      ? resolvePItemFireCount(card.p_item.effect, actionCounts, card.p_item.boost?.trigger_key)
-      : 1
     for (const [actionId, count] of Object.entries(card.p_item.provided_action_ids)) {
       if (!isActionId(actionId)) continue
-      provided[actionId] = (provided[actionId] ?? 0) + (count ?? 0) * fireCount
+      provided[actionId] = (provided[actionId] ?? 0) + (count ?? 0) * pItemFireCount
     }
 
     // 下位のアクションで増えた回数を、対応する上位のアクションにも合算する
@@ -198,12 +197,6 @@ export function getProvidedActions(
     includeSelfTrigger && card.events.some((e: SupportEvent) => types.includes(e.effect_type))
 
   const pActions = includePItem ? (card.p_item?.actions ?? []) : []
-  // Pアイテム全体の発動回数を算出する。bodyのcount（1回の発動内の個数）とは別の値
-  const pItemFireCount = !includePItem
-    ? 0
-    : card.p_item?.effect
-      ? resolvePItemFireCount(card.p_item.effect, actionCounts)
-      : 1
   // Pドリンク獲得個数（body内のrandom_pdrink_countのcountフィールド、なければ1）
   const pDrinkBodyCount =
     card.p_item?.effect?.body?.find((b) => b.key === enums.EffectTemplateKeyType.RandomPdrinkCount)?.count ?? 1
@@ -212,8 +205,7 @@ export function getProvidedActions(
   const pItemBodyCount =
     card.p_item?.effect?.body?.find((b) => b.key === enums.EffectTemplateKeyType.SelectCardsEnhance)?.count ?? 1
   const pItemTotalCount = pItemFireCount * pItemBodyCount
-  const bodyActionCounts =
-    card.p_item?.effect && !card.p_item.provided_action_ids ? getPItemBodyActionCounts(card.p_item.effect) : {}
+  const bodyActionCounts = includePItem && card.p_item?.effect ? getPItemBodyActionCounts(card.p_item.effect) : {}
 
   // タイプ別サブアクション: 対象がアクティブかメンタルかはランダム/選択のため
   // 既定値0でエントリだけ追加し、ユーザーが手動で調整できるようにする
@@ -285,12 +277,54 @@ export function getProvidedActions(
     provided[actionId] = (provided[actionId] ?? 0) + count * pItemFireCount
   }
 
+  // 選択獲得は種類が確定しないため、合計だけを自動計上し、内訳は手動調整に任せる
+  if (
+    includePItem &&
+    card.p_item?.effect?.body.some((body) => body.key === enums.EffectTemplateKeyType.SelectSkillCardRAcquire)
+  ) {
+    provided[enums.ActionIdType.MSkillAcquire] ??= 0
+    provided[enums.ActionIdType.ASkillAcquire] ??= 0
+  }
+
   // Pアイテムのチェンジ先は基本カードとは限らないため、基本チェンジは0回として扱う
   // イベントのカードチェンジがある場合は、上のルールで1回分が既に入っている
   if (changePItem) {
     provided[enums.ActionIdType.BasicCardChange] = provided[enums.ActionIdType.BasicCardChange] ?? 0
   }
 
+  return provided
+}
+
+/** Pアイテムに由来する調整項目だけを対象に、イベント分を含む現在の提供可能回数を返す */
+export function getPItemActionLimits(card: SupportCard, provided: ActionCounts): ActionCounts {
+  if (card.p_item?.effect?.limit?.key !== enums.EffectTemplateKeyType.PerProduce) return {}
+
+  // 発動が0回でも調整対象を特定できるよう、イベントを除いた提供項目を取得する
+  const itemActions = getProvidedActions(card, { includeSelfTrigger: false })
+  const limits: ActionCounts = {}
+  for (const id of Object.keys(itemActions)) {
+    if (!isActionId(id)) continue
+    const parent = scoreData.LinkedActionGroups.find((group) => group.includes(id))?.[0]
+    limits[id] = provided[parent ?? id] ?? provided[id] ?? 0
+  }
+  return limits
+}
+
+/** 編成の点数計算と最適編成で同じ回数調整を使う */
+export function getAdjustedProvidedActions(
+  card: SupportCard,
+  options?: ProvidedActionsOptions,
+  custom?: Partial<Record<ActionIdType, number>>,
+): Partial<Record<ActionIdType, number>> {
+  const provided = getProvidedActions(card, options)
+  if (!custom) return provided
+  const limits = getPItemActionLimits(card, provided)
+
+  for (const [actionId, count] of Object.entries(custom)) {
+    if (!isActionId(actionId)) continue
+    // 合計と種類別の内訳は個別に指定するため、変更した項目だけを置き換える
+    provided[actionId] = Math.min(Math.max(0, count), limits[actionId] ?? Infinity)
+  }
   return provided
 }
 
@@ -342,29 +376,12 @@ export function computeUnitSupportSynergy(
 ): SynergyResult {
   // 各サポートが提供する回数を先に計算し、手動調整があれば反映する
   const providerActionMap = members.map((card) => {
-    const provided = getProvidedActions(card, options)
-    if (cardCountCustom?.[card.name]?.selfTrigger) {
-      const customs = cardCountCustom[card.name].selfTrigger!
-      // 手動調整は自動計算結果との差し替え値として扱う
-      for (const [actionId, customCount] of Object.entries(customs)) {
-        if (!isActionId(actionId)) continue
-        const aid = actionId
-        const autoCount = provided[aid] ?? 0
-        const diff = customCount - autoCount
-        if (diff !== 0) {
-          provided[aid] = Math.max(0, customCount)
-          // 関連するアクションにも同じ増減を反映する
-          const group = scoreData.LinkedActionGroups.find((g) => g.includes(aid))
-          if (group) {
-            for (const sibling of group) {
-              if (sibling !== aid && provided[sibling] !== undefined) {
-                provided[sibling] = Math.max(0, (provided[sibling] ?? 0) + diff)
-              }
-            }
-          }
-        }
-      }
-    }
+    const custom = cardCountCustom?.[card.name]
+    const provided = getAdjustedProvidedActions(
+      card,
+      { ...options, pItemCount: custom?.pItemCount },
+      custom?.selfTrigger,
+    )
     return { card, provided }
   })
 

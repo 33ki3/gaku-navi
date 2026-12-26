@@ -74,7 +74,7 @@ export function resolvePItemFireCount(
     return triggerCount * (effect.limit.count ?? 1)
   }
   if (effect.limit?.count !== undefined) return effect.limit.count
-  return triggerCount
+  return triggerActionId ? (pItemCount?.[triggerActionId] ?? triggerCount) : triggerCount
 }
 
 /**
@@ -297,14 +297,20 @@ export function getProvidedActions(
 
 /** Pアイテムに由来する調整項目だけを対象に、イベント分を含む現在の提供可能回数を返す */
 export function getPItemActionLimits(card: SupportCard, provided: ActionCounts): ActionCounts {
-  if (card.p_item?.effect?.limit?.key !== enums.EffectTemplateKeyType.PerProduce) return {}
+  const effect = card.p_item?.effect
+  if (!effect) return {}
+  // 回数制限がなくても、SPレッスンなどの発動条件がある場合はその回数分だけ提供できる
+  if (effect.limit && effect.limit.key !== enums.EffectTemplateKeyType.PerProduce) return {}
+  if (!effect.limit && !resolvePItemTriggerActionId(effect)) return {}
 
   // 発動が0回でも調整対象を特定できるよう、イベントを除いた提供項目を取得する
   const itemActions = getProvidedActions(card, { includeSelfTrigger: false })
   const limits: ActionCounts = {}
-  for (const id of Object.keys(itemActions)) {
+  // ユーザー定義ではPアイテムに合計だけがあり、イベントで種類別の調整欄が加わる場合もある
+  for (const id of Object.keys({ ...itemActions, ...provided })) {
     if (!isActionId(id)) continue
     const parent = scoreData.LinkedActionGroups.find((group) => group.includes(id))?.[0]
+    if (!(id in itemActions) && !(parent && parent in itemActions)) continue
     limits[id] = provided[parent ?? id] ?? provided[id] ?? 0
   }
   return limits

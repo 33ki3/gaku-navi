@@ -25294,7 +25294,10 @@
           "key": "per_produce",
           "count": 2
         }
-      }
+      },
+      "actions": [
+        "enhance"
+      ]
     },
     "skill_card": null
   },

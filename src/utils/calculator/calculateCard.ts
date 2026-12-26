@@ -254,7 +254,7 @@ export function calculateCardParameter(
 
   // パラメータ上昇を持たないPアイテムでも、調整欄で発動条件の回数を参照できるようにする
   const effect = card.p_item?.effect
-  if (effect?.limit?.key === enums.EffectTemplateKeyType.PerProduce) {
+  if (effect && (!effect.limit || effect.limit.key === enums.EffectTemplateKeyType.PerProduce)) {
     const trigger = resolvePItemTriggerActionId(effect)
     if (trigger) autoCounts[trigger] ??= actionCounts[trigger] ?? 0
   }

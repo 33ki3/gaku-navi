@@ -181,6 +181,46 @@ describe('supportSynergy', () => {
     expect(provided[enums.ActionIdType.PItemAcquire]).toBeUndefined()
   })
 
+  it('みんなも読んでみてっ！のイベント強化に過激め？チョイスのランダム強化を最大2回加える', () => {
+    const card = data.AllCards.find((entry) => entry.name === 'みんなも読んでみてっ！')!
+    const action = enums.ActionIdType
+    for (const acquired of [0, 1, 2, 3]) {
+      const provided = getProvidedActions(card, { actionCounts: { [action.SkillAcquire]: acquired } })
+      expect(provided[action.SkillEnhance]).toBe(1 + Math.min(acquired, 2))
+    }
+  })
+
+  it('ユーザー定義の強化内訳もイベント1回とVoレッスンごとの強化2回の合計に追従する', () => {
+    const action = enums.ActionIdType
+    const card = makeCard(
+      {
+        trigger: { key: enums.EffectTemplateKeyType.ParamLessonEnd, param: enums.ParameterType.Vocal },
+        body: [],
+        limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 3 },
+      },
+      [],
+    )
+    card.events = [
+      { release: enums.ReleaseConditionType.Lv40, effect_type: enums.EventEffectType.CardEnhance, title: '' },
+    ]
+    card.p_item!.provided_action_ids = { [action.SkillEnhance]: 2 }
+    const custom = { [action.MSkillEnhance]: 7, [action.ASkillEnhance]: 7 }
+    for (const [lessons, expected] of [
+      [4, 7],
+      [2, 5],
+      [1, 3],
+      [0, 1],
+      [3, 7],
+    ]) {
+      const options = { actionCounts: { [action.LessonVo]: lessons } }
+      expect(getAdjustedProvidedActions(card, options, custom)).toMatchObject({
+        [action.SkillEnhance]: expected,
+        [action.MSkillEnhance]: expected,
+        [action.ASkillEnhance]: expected,
+      })
+    }
+  })
+
   it('ユーザー定義Pアイテムのレッスンごとの回数制限を反映する', () => {
     const card = makeCard(
       {

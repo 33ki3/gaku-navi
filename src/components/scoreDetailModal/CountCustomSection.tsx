@@ -77,7 +77,7 @@ export function CountCustomSection({
   }, [card, autoCounts, pItemCountCustom])
 
   // 汎用アクションの提供回数を、特化アクションの上限として引き継ぐ
-  // 例: skill_enhanceが3回なら、m_skill_enhanceとa_skill_enhanceの合計を3回以下にする
+  // 例: skill_enhanceが3回なら、m_skill_enhanceとa_skill_enhanceをそれぞれ3回以下にする
   const linkedGroupLimitMap = useMemo(() => {
     const map: Partial<Record<ActionIdType, number>> = {}
     const providedMap = Object.fromEntries(providedEntries.map((e) => [e.actionId, e.autoCount]))
@@ -129,7 +129,7 @@ export function CountCustomSection({
             const abilityLimit =
               abilityMax !== undefined ? Math.min(abilityMax, Math.max(0, abilityMax - scheduleBase)) : undefined
             // 特化アクションは汎用アクションの提供回数を超えられない
-            // 例: 汎用が3回なら、特化2種の合計も3回以下にする
+            // 例: 汎用が3回なら、特化2種はそれぞれ3回以下にする
             const linkedGroupLimit = itemLimit ?? linkedGroupLimitMap[actionId]
             const maxCount =
               abilityLimit !== undefined && linkedGroupLimit !== undefined

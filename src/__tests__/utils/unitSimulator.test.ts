@@ -77,6 +77,27 @@ function makeSimulatorSettings(
 }
 
 describe('最適編成', () => {
+  it('美鈴からの贈り物のメンタル強化は保存値を維持しながらVoのSP回数に追従する', () => {
+    const provider = '今はあえて、背を向けて'
+    const selectedCards = [provider, 'ピューとシューの二重奏', 'ほっとけないクラスメイト']
+    const action = enums.ActionIdType
+    const selfTrigger = { [action.MSkillEnhance]: 2, [action.SkillEnhance]: 5 }
+    for (const count of [2, 1, 0, 2]) {
+      const result = evaluateManualUnit({
+        settings: makeSimulatorSettings(selectedCards),
+        scoreSettings: makeScoreSettings({ actionCounts: { [action.SpLessonVo]: count } }),
+        cardCountCustom: { [provider]: { selfTrigger } },
+        cardUncaps: {},
+        excludedCardNames: [],
+        allCards: AllCards,
+        cardByName,
+      })
+      expect(result?.members[0].result.autoCounts[action.SpLessonVo]).toBe(count)
+      expect(result?.members[1].supportSynergyDetail[enums.TriggerKeyType.MSkillEnhance] ?? 0).toBe(count)
+      expect(result?.members[2].supportSynergyDetail[enums.TriggerKeyType.SkillEnhance] ?? 0).toBe(count)
+    }
+  })
+
   it('カスタム行の丸めが単体・手動編成・最適編成で一致する', async () => {
     const cards: SupportCard[] = Array.from({ length: 6 }, (_, index) => ({
       ...AllCards[0],

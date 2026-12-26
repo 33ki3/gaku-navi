@@ -88,3 +88,31 @@ it('Pアイテムの発動可能回数が戻るとメンタル獲得の保存値
   expect(onChange).not.toHaveBeenCalled()
   expect(onRemove).not.toHaveBeenCalled()
 })
+
+it('美鈴からの贈り物の強化回数と各入力上限がVoのSPレッスン回数に追従する', () => {
+  const card = data.AllCards.find((entry) => entry.name === '今はあえて、背を向けて')!
+  const action = enums.ActionIdType
+  const labels = ja.score.action
+  const section = (count: number) => (
+    <CountCustomSection
+      card={card}
+      selfTriggerCustom={{ [action.MSkillEnhance]: 2 }}
+      pItemCountCustom={{}}
+      autoCounts={{ [action.SpLessonVo]: count }}
+      onSelfTriggerChange={vi.fn()}
+      onRemoveSelfTrigger={vi.fn()}
+      onPItemCountChange={vi.fn()}
+      onRemovePItemCount={vi.fn()}
+    />
+  )
+  const { rerender } = render(section(2))
+  for (const count of [2, 1, 0, 2]) {
+    rerender(section(count))
+    for (const label of [labels.skill_enhance, labels.mental_enhance, labels.active_enhance]) {
+      const row = within(screen.getByText(label).parentElement!)
+      const value = label === labels.active_enhance ? 0 : count
+      expect(row.getByDisplayValue(String(value))).toBeDefined()
+      expect(row.getByText(ja.ui.symbol.plus).hasAttribute('disabled')).toBe(value === count)
+    }
+  }
+})

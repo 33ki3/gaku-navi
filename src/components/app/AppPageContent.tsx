@@ -18,6 +18,7 @@ import CardList from '../cardList/CardList'
 import EmptyState from '../cardList/EmptyState'
 import SortControls from '../filterBar/SortControls'
 import AppHeader from '../header/AppHeader'
+import { UploadIcon } from '../ui/icons'
 import { CardListModeCompletionBarContent } from './CardListModeCompletionBar'
 
 interface AppPageContentProps {
@@ -110,6 +111,18 @@ export function AppPageContent({
             scoreSettingsVisible={state.ui.scoreSettingsOpen || state.ui.settingsPinned}
             compactLayout={state.ui.anyPanelPinned}
           />
+
+          {/* 凸数設定中だけ、スクショから一括入力する画面へのボタンを表示する */}
+          {state.ui.uncapEditMode && (
+            <button
+              type="button"
+              className="mb-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-700 active:bg-blue-800 sm:w-auto"
+              onClick={() => onNavigatePage(enums.AppPage.CardImport)}
+            >
+              <UploadIcon className="size-4" />
+              {t('ui.card_import.title')}
+            </button>
+          )}
 
           {/* 絞り込み済みサポートカード一覧 */}
           <CardList

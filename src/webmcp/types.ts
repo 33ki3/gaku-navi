@@ -17,12 +17,14 @@ import type { AppPreferences, PersistedFilterState } from '../types/app'
 import type { DomainStateSnapshot } from '../types/application'
 import type { CalculationSnapshot, CalculationSnapshotInput } from '../types/calculation'
 import type { ActionCounts, CardCalculationResult, SupportCard } from '../types/card'
+import type { CardImportItem, CardImportSession, CardImportSummary } from '../types/cardRecognition'
 import type {
   AbilityKeywordType,
   AbilityNameKeyType,
   ActionIdType,
   ActivityIdType,
   CardExclusionFilterType,
+  CardImportTab,
   CardListInteractionModeType,
   CardType,
   CountCustomFilter,
@@ -381,6 +383,8 @@ export interface WebMcpFilterState {
 export interface WebMcpCurrentAppStateOptions {
   /** 取得する状態セクション */
   sections: readonly WebMcpCurrentAppStateSectionType[]
+  /** 省略時は画面で表示中の区分 */
+  importTab?: CardImportTab
   /** 組み込みカードのページ取得条件 */
   cardMap: WebMcpPageOptions
   /** ユーザー定義サポートのページ取得条件 */
@@ -440,6 +444,8 @@ export interface WebMcpCurrentAppStateSummary {
   /** 現在のアプリ表示設定 */
   preferences: WebMcpAppPreferences
   ui: {
+    /** 取り込み画面を開いている間だけ件数と進捗を返す */
+    cardImport?: CardImportSummary
     /** 詳細表示中のカード名 */
     selectedCardName: string | null
     /** 点数設定パネルが開いているか */
@@ -457,6 +463,15 @@ export interface WebMcpCurrentAppStateSummary {
 
 /** 現在状態取得で要求された詳細セクション */
 export interface WebMcpCurrentAppStateSections {
+  /** 指定区分のカードと凸数。取り込み画面を開いていないときはnull */
+  card_import?: {
+    /** 読み取った結果の区分 */
+    tab: CardImportTab
+    /** 画像を含まない確認用の一覧 */
+    items: CardImportItem[]
+    /** cardMapで指定した取得位置と件数 */
+    pagination: WebMcpPageInfo
+  } | null
   /** 計算状態。要求された場合だけ含む */
   calculation?: WebMcpCalculationState
   /** フィルター状態。要求された場合だけ含む */
@@ -545,6 +560,8 @@ interface WebMcpModelContext {
 
 /** AIが参照できる画面状態のうち、JSONで返せる部分 */
 export interface WebMcpUiState {
+  /** 取り込み画面の進捗。画面を離れた後は保持しない */
+  cardImport?: CardImportSummary
   /** 詳細表示中のカード名。未表示ならnull */
   selectedCardName: string | null
   /** 点数設定パネルが開いているか */
@@ -577,6 +594,8 @@ export interface WebMcpUiState {
 
 /** 人間が画面で行える、表示・モーダル操作のAI向け命令 */
 export type WebMcpUiCommand =
+  /** 画像の選択は利用者に委ね、入力画面だけ開く */
+  | { action: typeof ApplicationUiAction.OpenCardImport }
   /** 点数設定パネルを開く */
   | { action: typeof ApplicationUiAction.OpenScoreSettings }
   /** 点数設定パネルを閉じ、固定も解除する */
@@ -654,6 +673,8 @@ export interface WebMcpRuntime {
   refreshFromStorage: () => Promise<void>
   /** 現在のモーダル・パネル表示状態を取得する */
   getUiState: () => WebMcpUiState
+  /** 画像入力画面だけが持つ、保存前の結果の読み取り口 */
+  getCardImport?: () => CardImportSession | null
   /** 既存の画面遷移規則に従って表示状態を変更する */
   controlUi: (command: WebMcpUiCommand) => void
   /** 画面操作とWebMCPで共有する保存処理 */

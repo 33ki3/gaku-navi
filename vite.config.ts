@@ -149,9 +149,8 @@ export default defineConfig(({ mode }) => {
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,wasm}', 'assets/*.json'],
           navigateFallbackDenylist: [/\/(sitemap\.xml|robots\.txt)$/],
-          // 実験的なWebMCPコードは対応ブラウザが要求した場合だけ取得し、
-          // 通常のPWA利用では事前配信しない
-          globIgnores: ['**/webmcp-*.js'],
+          // WebMCPとスクショ認識は、使うときだけ取得する。特徴表はglobPatternsの対象外
+          globIgnores: ['**/webmcp-*.js', '**/cardRecognition-*.js', '**/cardRecognitionWorker-*.js'],
         },
       }),
     ],
@@ -164,6 +163,11 @@ export default defineConfig(({ mode }) => {
             // UIとvendorの評価を待たずに採点用WASMを準備できるよう、起動時の処理を分ける
             includeDependenciesRecursively: false,
             groups: [
+              {
+                name: 'cardRecognition',
+                priority: 3,
+                test: (id) => id.includes('/src/') && id.includes('/cardRecognition/'),
+              },
               {
                 name: 'vendor',
                 test: /[\\/]node_modules[\\/]/,

@@ -175,6 +175,23 @@ describe('filterAndSortCards - フィルタリング', () => {
     expect(result).toHaveLength(1)
   })
 
+  it('サポカ検索は半角の濁点、かなの違い、全角英数字を吸収し、表示名は変えない', () => {
+    const card = makeCard({ name: 'ｖギャルピーーースッｖ' })
+    for (const searchTerm of ['Ｖぎゃる', ' ｷﾞｬﾙﾋﾟｰ ', 'ギャルピ', 'き\u3099ゃる']) {
+      expect(filterSortedCards([card], { ...defaultParams(), searchTerm })).toEqual([card])
+    }
+    expect(card.name).toBe('ｖギャルピーーースッｖ')
+    expect(filterSortedCards([card], { ...defaultParams(), searchTerm: 'きゃる' })).toHaveLength(0)
+  })
+
+  it('自作カードの検索は同名で内容を編集しても古い結果を使わない', () => {
+    const card = makeCard({ source: enums.SourceType.User, name: 'カード名', events: [] })
+    const find = () => filterSortedCards([card], { ...defaultParams(), searchTerm: 'ぎふと' })
+    expect(find()).toEqual([])
+    card.p_item = { name: 'ギフト', rarity: enums.PItemRarityType.SR, memory: enums.PItemMemoryType.Memorizable }
+    expect(find()).toEqual([card])
+  })
+
   it('テキスト検索: Pアイテム名で一致', () => {
     const cardsWithPItem = [
       makeCard({
@@ -185,6 +202,7 @@ describe('filterAndSortCards - フィルタリング', () => {
     const params = { ...defaultParams(), searchTerm: '特別な' }
     const result = filterAndSortCards(cardsWithPItem, params)
     expect(result).toHaveLength(1)
+    expect(filterSortedCards(cardsWithPItem, { ...params, searchTerm: 'あいてむ' })).toHaveLength(1)
   })
 
   it('テキスト検索: イベント名で一致', () => {
@@ -204,6 +222,7 @@ describe('filterAndSortCards - フィルタリング', () => {
     const params = { ...defaultParams(), searchTerm: 'きらめき' }
     const result = filterAndSortCards(cardsWithEvent, params)
     expect(result).toHaveLength(1)
+    expect(filterSortedCards(cardsWithEvent, { ...params, searchTerm: 'ｷﾗﾒｷ' })).toHaveLength(1)
   })
 
   it('テキスト検索: スキルカード名で一致', () => {
@@ -225,6 +244,7 @@ describe('filterAndSortCards - フィルタリング', () => {
     const params = { ...defaultParams(), searchTerm: 'アドレナリン' }
     const result = filterAndSortCards(cardsWithSkill, params)
     expect(result).toHaveLength(1)
+    expect(filterSortedCards(cardsWithSkill, { ...params, searchTerm: 'あどれなりん' })).toHaveLength(1)
   })
 
   it('テキスト検索: 一致なしで空の結果', () => {

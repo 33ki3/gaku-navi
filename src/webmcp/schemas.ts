@@ -390,6 +390,8 @@ export const currentAppStateSchema = {
       uniqueItems: true,
       items: { type: 'string', enum: Object.values(webMcp.WebMcpCurrentAppStateSection) },
     },
+    /** スクショの結果の表示区分。取得範囲はcardMapを使う */
+    [webMcp.WebMcpSchemaField.ImportTab]: { type: 'string', enum: Object.values(enums.CardImportTab) },
     /** カード一覧の取得範囲 */
     [webMcp.WebMcpSchemaField.CardMap]: {
       /** JSON Schemaとしてオブジェクトを表す */

@@ -22,6 +22,7 @@ import type {
 } from '../types/enums'
 import * as enums from '../types/enums'
 import { hasSPAbility } from './cardQuery'
+import { matchesCardSearch, normalizeCardSearch } from './cardSearch'
 
 /**
  * ソートのみに必要なパラメータ
@@ -170,7 +171,7 @@ export function filterSortedCards(sortedCards: readonly SupportCard[], params: F
     excludedCardNames,
   } = params
 
-  const term = searchTerm.toLowerCase()
+  const term = normalizeCardSearch(searchTerm.trim())
   const abilities = selectedGroups(selectedAbilityKeywords, data.AbilityCategoryParam).map(
     (group) => new Set(group.flatMap((keyword) => data.AbilityKeywordMap.get(keyword)?.triggers ?? [])),
   )
@@ -208,16 +209,6 @@ export function filterSortedCards(sortedCards: readonly SupportCard[], params: F
     }
 
     // 文字列の比較は他の条件に一致したカードに限る
-    if (
-      term &&
-      !card.name.toLowerCase().includes(term) &&
-      !(card.p_item?.name && card.p_item.name.toLowerCase().includes(term)) &&
-      !(card.skill_card?.name && card.skill_card.name.toLowerCase().includes(term)) &&
-      !card.events.some((e) => e.title.toLowerCase().includes(term))
-    ) {
-      return false
-    }
-
-    return true
+    return !term || matchesCardSearch(card, term)
   })
 }

@@ -12,8 +12,6 @@ export const WEB_MCP_MAX_PAGE_OFFSET = 100_000
 export const WEB_MCP_DEFAULT_SEARCH_LIMIT = 8
 /** 検索結果で許可する最大件数 */
 export const WEB_MCP_MAX_SEARCH_LIMIT = 50
-/** 現在状態で指定できるセクション数の上限 */
-export const WEB_MCP_MAX_STATE_SECTIONS = 5
 /** 点数比較で一度に指定できる条件数の上限 */
 export const WEB_MCP_MAX_SCORE_COMPARISON_VARIANTS = 20
 /** 最適編成比較で一度に指定できる条件数の上限 */

@@ -753,6 +753,15 @@ export const UncapType = {
 } as const
 export type UncapType = (typeof UncapType)[keyof typeof UncapType]
 
+/** 凸数を遅延保存する理由 */
+export const UncapSaveReason = {
+  /** 初回起動時に空の設定を作成する */
+  Initialize: 'initialize',
+  /** 一覧で変更した凸数を保存する */
+  Edit: 'edit',
+} as const
+export type UncapSaveReason = (typeof UncapSaveReason)[keyof typeof UncapSaveReason]
+
 /** WASMの呼び出しでエラーが起きた処理を識別する名前 */
 export const WasmOperation = {
   /** カードごとの単体点と提供アクションを一括で求める */
@@ -1331,6 +1340,8 @@ export const UncapSelectorVariantType = {
   Compact: 'compact',
   /** サポート詳細用 */
   Detail: 'detail',
+  /** スクショの確認画面で横につなげて選ぶ */
+  Segmented: 'segmented',
 } as const
 export type UncapSelectorVariantType = (typeof UncapSelectorVariantType)[keyof typeof UncapSelectorVariantType]
 
@@ -1847,6 +1858,10 @@ export type EffectTemplateKeyType = (typeof EffectTemplateKeyType)[keyof typeof 
  * アプリ内の機能を開く・閉じるなどの操作を識別する
  */
 export const ApplicationUiAction = {
+  /** 端末でスクショを選択する画面を開く */
+  OpenCardImport: 'open_card_import',
+  /** 選択した画像から作った確認中の候補を1件修正する */
+  EditCardImport: 'edit_card_import',
   /** 点数設定パネルを開く */
   OpenScoreSettings: 'open_score_settings',
   /** 点数設定パネルを閉じる */
@@ -2336,8 +2351,54 @@ export type CalculatorTab = (typeof CalculatorTab)[keyof typeof CalculatorTab]
 export const AppPage = {
   /** サポートカードの閲覧・編成 */
   SupportList: 'support_list',
+  /** 画像からの凸数入力と変更内容の確認 */
+  CardImport: 'card_import',
   /** アチーブメントと経験値の記録 */
   AchievementCalculator: 'achievement_calculator',
 } as const
 
 export type AppPage = (typeof AppPage)[keyof typeof AppPage]
+
+/** スクショの取り込み画面と外部照会で共有する進行状況 */
+export const CardImportPhase = {
+  Choose: 'choose',
+  Reading: 'reading',
+  Review: 'review',
+  Confirm: 'confirm',
+  Done: 'done',
+  Undone: 'undone',
+} as const
+
+export type CardImportPhase = (typeof CardImportPhase)[keyof typeof CardImportPhase]
+
+/** 画像単位の失敗、認識処理の失敗、保存時の失敗を区別する */
+export const CardImportError = {
+  Image: 'image',
+  Reader: 'reader',
+  Storage: 'storage',
+} as const
+
+export type CardImportError = (typeof CardImportError)[keyof typeof CardImportError]
+
+/** 外部から修正した行の状態 */
+export const CardImportEditResult = {
+  Changed: 'changed',
+  Invalid: 'invalid',
+  Stale: 'stale',
+} as const
+
+export type CardImportEditResult = (typeof CardImportEditResult)[keyof typeof CardImportEditResult]
+
+/** 画像からの入力画面と外部照会で共有する確認区分 */
+export const CardImportTab = {
+  /** 既存の凸数と異なるカード */
+  Changed: 'changed',
+  /** カード名または凸数が未確定の枠 */
+  Uncertain: 'uncertain',
+  /** 既存の凸数と同じカード */
+  Unchanged: 'unchanged',
+  /** 名前が確定した枠に含まれないカード */
+  Missing: 'missing',
+} as const
+
+export type CardImportTab = (typeof CardImportTab)[keyof typeof CardImportTab]

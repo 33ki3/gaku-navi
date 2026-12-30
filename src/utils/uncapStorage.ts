@@ -11,15 +11,13 @@ const VALID_UNCAPS = new Set(Object.values(enums.UncapType))
 
 /**
  * ブラウザの保存領域に保存されたサポート凸数データを読み込む
- * 保存データがなければ空のオブジェクトを返す
  *
- * @returns サポート名 → 凸数のマッピング
+ * @returns 保存キーがない場合だけnull。読み取れない値は空の対応表として扱い、初期化で上書きしない
  */
-export function loadCardUncaps(): Record<string, UncapType> {
+export function loadCardUncaps(): Record<string, UncapType> | null {
   try {
-    // 保存がない場合は空の対応表とし、未設定カードの既定凸は呼び出し側で補う
     const raw = localStorage.getItem(constant.UNCAP_STORAGE_KEY)
-    if (!raw) return {}
+    if (raw === null) return null
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
     const result: Record<string, UncapType> = {}

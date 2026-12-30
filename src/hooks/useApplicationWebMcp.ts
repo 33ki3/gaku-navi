@@ -1,10 +1,11 @@
 /** Appの状態をWebMCP runtimeへ変換し、ページツールを登録するcontroller facade */
-import { useCallback } from 'react'
+import { type RefObject, useCallback } from 'react'
 import type { AchievementCalculatorCommand } from '../application/command/achievementCalculatorCommand'
 import type { createAchievementCalculatorQuery } from '../application/query/achievementCalculatorQuery'
 
 import * as constant from '../constant'
-import { ApplicationUiAction } from '../types/enums'
+import type { CardImportSession } from '../types/cardRecognition'
+import { AppPage, ApplicationUiAction } from '../types/enums'
 import { createEmptyResult } from '../utils/calculator/emptyCardResult'
 import type { WebMcpUiCommand } from '../webmcp/types'
 import type { ApplicationCommands } from './useApplicationCommands'
@@ -14,6 +15,10 @@ import type { PanelNavigationActions } from './usePanelNavigation'
 import { useWebMcp } from './useWebMcp'
 
 interface UseApplicationWebMcpOptions {
+  /** 通常の画面操作と共通のページ遷移 */
+  navigateToPage: (page: AppPage) => void
+  /** 画像入力ページが表示されている間だけ参照できる読み取り結果 */
+  cardImport: RefObject<CardImportSession | null>
   /** 画面と共有する達成記録の保存・更新操作 */
   achievementCommands: AchievementCalculatorCommand
   /** 保存操作と同じ達成記録を読み取る集計 */
@@ -42,6 +47,8 @@ interface UseApplicationWebMcpOptions {
  * @param options - 画面状態、画面遷移、保存commandの接続情報
  */
 export function useApplicationWebMcp({
+  navigateToPage,
+  cardImport,
   state,
   achievementCommands,
   achievementQuery,
@@ -56,6 +63,7 @@ export function useApplicationWebMcp({
   // 外部操作へ返す状態は、カード名と必要なフラグだけに変換する
   const getUiState = useCallback(
     () => ({
+      ...(cardImport.current && { cardImport: structuredClone(cardImport.current.summary) }),
       selectedCardName: state.ui.selectedCard?.name ?? null,
       scoreSettingsOpen: state.ui.scoreSettingsOpen,
       settingsPinned: state.ui.settingsPinned,
@@ -71,13 +79,16 @@ export function useApplicationWebMcp({
       dataManagementOpen,
       optionsOpen: options.isOpen,
     }),
-    [dataManagementOpen, options.isOpen, state.ui],
+    [cardImport, dataManagementOpen, options.isOpen, state.ui],
   )
 
   const { getCardResult } = state.scores
   const controlUi = useCallback(
     (command: WebMcpUiCommand) => {
       switch (command.action) {
+        case ApplicationUiAction.OpenCardImport:
+          navigateToPage(AppPage.CardImport)
+          return
         // 点数設定パネルは、開くときだけ既存のナビゲーション規則を通す
         case ApplicationUiAction.OpenScoreSettings:
           navigation.openScoreSettings()
@@ -178,6 +189,7 @@ export function useApplicationWebMcp({
     [
       closeUnitSimulator,
       getCardResult,
+      navigateToPage,
       navigation,
       options,
       setDataManagementOpen,
@@ -212,6 +224,7 @@ export function useApplicationWebMcp({
     },
     applicationCommands: { ...applicationCommands, achievement: achievementCommands },
     getUiState,
+    getCardImport: () => cardImport.current,
     controlUi,
   })
 }

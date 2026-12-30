@@ -9,8 +9,8 @@ import * as enums from '../../types/enums'
 
 import { CheckboxField } from '../ui/CheckboxField'
 import { HelpTooltip } from '../ui/HelpTooltip'
-import { ChevronRightIcon } from '../ui/icons'
 import { NumberInput } from '../ui/NumberInput'
+import { PageHeading } from '../ui/PageHeading'
 import { ProgressBar } from '../ui/ProgressBar'
 import type { IdolAchievementSelectorHandle } from './IdolAchievementSelector'
 import { IdolAchievementSelector } from './IdolAchievementSelector'
@@ -73,22 +73,8 @@ export default function AchievementCalculatorPage({
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
-          {/* 一覧への戻り操作とページ名を同じ中心線で配置する */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50"
-            >
-              <ChevronRightIcon className="h-4 w-4 rotate-180" />
-              {t('achievement_calculator.form.back_to_list')}
-            </button>
-            <div className="min-w-0 flex-1">
-              <h1 className="text-lg font-black text-slate-900 max-[360px]:text-base sm:text-xl">
-                {t('achievement_calculator.title')}
-              </h1>
-            </div>
-          </div>
+          {/* アチーブ計算機の見出しとサポート一覧への戻るボタン */}
+          <PageHeading title={t('achievement_calculator.title')} onBack={onBack} />
 
           {/* 全カテゴリを合算したEXPと目標PLvまでの進捗 */}
           <section

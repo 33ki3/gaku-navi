@@ -10,7 +10,7 @@ export {
   AbilityParamKeywords,
 } from './abilityKeyword'
 export { getMemoryBadge, getPlanBadge, getSkillTypeBadge, SelectablePlanEntries } from './badge'
-export { AllCards, inflateCards } from './cards'
+export { AllCards, getCardNameEntry, inflateCards } from './cards'
 export {
   EventCategoryAcquire,
   EventFilterAcquireList,

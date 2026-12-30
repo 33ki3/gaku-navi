@@ -17,6 +17,8 @@ interface FilterSearchInputProps {
   onChange: (value: string) => void
   /** 親要素いっぱいに広げる */
   fullWidth?: boolean
+  /** カード名など検索対象を限定する場合の案内 */
+  placeholder?: string
 }
 
 /**
@@ -25,8 +27,9 @@ interface FilterSearchInputProps {
  * @param props - 検索文字列、更新操作、横幅設定
  * @returns 検索アイコン付きテキスト入力
  */
-export function FilterSearchInput({ value, onChange, fullWidth = false }: FilterSearchInputProps) {
+export function FilterSearchInput({ value, onChange, fullWidth = false, placeholder }: FilterSearchInputProps) {
   const { t } = useTranslation()
+  const label = placeholder ?? t('ui.filter.search_placeholder')
 
   return (
     <div className={`w-full min-w-0 ${fullWidth ? '' : 'max-w-64'}`}>
@@ -38,8 +41,8 @@ export function FilterSearchInput({ value, onChange, fullWidth = false }: Filter
         {/* 検索欄の入力タイプと標準×ボタンの扱い */}
         <input
           type="search"
-          placeholder={t('ui.filter.search_placeholder')}
-          aria-label={t('ui.filter.search_placeholder')}
+          placeholder={label}
+          aria-label={label}
           className={`${constant.INPUT_TEXT_XS} pr-7 [&::-webkit-search-cancel-button]:hidden`}
           value={value}
           onChange={(e) => onChange(e.target.value)}

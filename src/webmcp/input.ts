@@ -797,7 +797,11 @@ export function parseCurrentAppStateOptions(value: unknown): WebMcpCurrentAppSta
   const sections: WebMcpCurrentAppStateSectionType[] = []
   if (sectionsValue !== undefined) {
     // 詳細セクションは重複を除き、上限を超える要求を拒否する
-    if (!Array.isArray(sectionsValue) || sectionsValue.length > webMcpConstant.WEB_MCP_MAX_STATE_SECTIONS) return null
+    if (
+      !Array.isArray(sectionsValue) ||
+      sectionsValue.length > Object.values(webMcp.WebMcpCurrentAppStateSection).length
+    )
+      return null
     for (const section of sectionsValue) {
       const parsedSection = isEnumValue(section, webMcp.WebMcpCurrentAppStateSection) ? section : null
       if (parsedSection === null) return null
@@ -808,7 +812,9 @@ export function parseCurrentAppStateOptions(value: unknown): WebMcpCurrentAppSta
   const cardMap = parsePageOptions(input.cardMap)
   const userSupports = parsePageOptions(input.userSupports)
   if (cardMap === null || userSupports === null) return null
-  return { sections, cardMap, userSupports }
+  const { importTab } = input
+  if (importTab !== undefined && !isEnumValue(importTab, enums.CardImportTab)) return null
+  return { sections, cardMap, userSupports, importTab }
 }
 
 /**

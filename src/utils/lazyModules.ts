@@ -36,6 +36,9 @@ export const loadAchievementCalculatorPage = createLazyModuleLoader(
   () => import('../components/achievementCalculator/AchievementCalculatorPage'),
 )
 
+/** スクショ入力ページの共有ローダー */
+export const loadCardImportPage = createLazyModuleLoader(() => import('../components/cardRecognition/CardImportPage'))
+
 /** 点数設定パネルの共有ローダー */
 export const loadScoreSettingsPanel = createLazyModuleLoader(
   () => import('../components/scoreSettingsPanel/ScoreSettingsPanel'),
@@ -49,6 +52,7 @@ export const loadUnitSimulatorPanel = createLazyModuleLoader(
 /** 初期画面の描画後に取得・評価し、メニューやモーダルの初回操作を準備する画面 */
 export const INITIAL_PRELOAD_MODULES = [
   loadAchievementCalculatorPage,
+  loadCardImportPage,
   loadFilterSortModal,
   loadCardDetailModal,
   loadScoreDetailModal,

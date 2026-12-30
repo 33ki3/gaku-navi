@@ -37,6 +37,7 @@ import { isPersistedFilterState } from '../../utils/storageCollectionValidation'
 import { createWebMcpTools, registerWebMcpTools } from '../../webmcp'
 import * as webMcpConstant from '../../webmcp/constants'
 import { WEB_MCP_TOOL_MANIFEST_NAMES, createWebMcpManifest } from '../../webmcp/manifest'
+import type { CardImportEdit, CardImportItem, CardImportSummary } from '../../types/cardRecognition'
 import type { WebMcpUiState } from '../../webmcp/types'
 import {
   WebMcpCapabilitySection,
@@ -578,6 +579,8 @@ describe('webMcp tools', () => {
       properties: {
         action: {
           enum: expect.arrayContaining([
+            enums.ApplicationUiAction.OpenCardImport,
+            enums.ApplicationUiAction.EditCardImport,
             enums.ApplicationUiAction.OpenUserSupportForm,
             enums.ApplicationUiAction.EditUserSupportForm,
           ]),
@@ -598,6 +601,86 @@ describe('webMcp tools', () => {
     expect(await tool.execute({ action: enums.ApplicationUiAction.OpenOptions })).toMatchObject({
       error: { code: WebMcpErrorCode.InvalidInput },
     })
+  })
+
+  it('スクショは本人が選び、画面を離れたらWebMCPで候補を取得できない', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const open = getTool(tools, WebMcpToolName.ControlAppUi)
+    const read = getTool(tools, WebMcpToolName.GetCurrentAppState)
+    const sections = [WebMcpCurrentAppStateSection.CardImport]
+    const action = enums.ApplicationUiAction.OpenCardImport
+    for (const invalid of [
+      { action, files: ['a.png'] },
+      { action, url: 'blob:photo' },
+      { action: 'apply_card_import' },
+    ]) {
+      expect(await open.execute(invalid)).toMatchObject({ error: { code: WebMcpErrorCode.InvalidInput } })
+    }
+    expect(runtime.controlUi).not.toHaveBeenCalled()
+    expect(await read.execute({ sections, importTab: 'bad' })).toMatchObject({
+      error: { code: WebMcpErrorCode.InvalidInput },
+    })
+    expect(await read.execute({ sections })).toMatchObject({ sections: { card_import: null } })
+    const summary: CardImportSummary = {
+      phase: enums.CardImportPhase.Review,
+      images: 2,
+      warnings: [2],
+      tab: enums.CardImportTab.Changed,
+      counts: { changed: 1, uncertain: 0, unchanged: 0, missing: 4 },
+      selected: 1,
+    }
+    const list = vi.fn<(tab: enums.CardImportTab, offset: number, limit: number) => CardImportItem[]>(() => [
+      { rowId: 4, name: '対象', before: 2, after: null, selected: false },
+    ])
+    const edit = vi.fn<(input: CardImportEdit) => enums.CardImportEditResult>(() => enums.CardImportEditResult.Stale)
+    const active = {
+      ...runtime,
+      getUiState: () => ({ ...runtime.getUiState(), cardImport: summary }),
+      getCardImport: () => ({ summary, list, edit }),
+    }
+    const activeTools = createWebMcpTools(() => active)
+    expect(await getTool(activeTools, WebMcpToolName.ControlAppUi).execute({ action })).toMatchObject({
+      changed: false,
+    })
+    const currentState = getTool(activeTools, WebMcpToolName.GetCurrentAppState)
+    expect(await currentState.execute({})).toMatchObject({ summary: { ui: { cardImport: summary } }, sections: {} })
+    expect(list).not.toHaveBeenCalled()
+    expect(
+      await currentState.execute({
+        sections,
+        importTab: enums.CardImportTab.Missing,
+        cardMap: { offset: 2, limit: 1 },
+      }),
+    ).toMatchObject({
+      sections: {
+        card_import: {
+          tab: enums.CardImportTab.Missing,
+          items: [{ name: '対象', before: 2, after: null, selected: false }],
+          pagination: { offset: 2, limit: 1, total: 4, nextOffset: 3 },
+        },
+      },
+    })
+    expect(list).toHaveBeenCalledExactlyOnceWith(enums.CardImportTab.Missing, 2, 1)
+    const change = getTool(activeTools, WebMcpToolName.ControlAppUi)
+    const input = { action: enums.ApplicationUiAction.EditCardImport, rowId: 4 }
+    for (const args of [
+      {},
+      { uncap: -1 },
+      { uncap: 5 },
+      { uncap: 1.5 },
+      { uncap: '1' },
+      { rowId: 0, uncap: 0 },
+      { cardName: '' },
+      { uncap: 1, apply: true },
+    ]) {
+      expect(await change.execute({ ...input, ...args })).toMatchObject({
+        error: { code: WebMcpErrorCode.InvalidInput },
+      })
+    }
+    expect(edit).not.toHaveBeenCalled()
+    expect(await change.execute({ ...input, uncap: 0 })).toMatchObject({ error: { code: WebMcpErrorCode.Stale } })
+    expect(edit).toHaveBeenCalledOnce()
   })
 
   it('検索と詳細取得で現在のカードデータを返す', async () => {
@@ -664,7 +747,7 @@ describe('webMcp tools', () => {
       createWebMcpTools(() => runtime),
       WebMcpToolName.SearchSupportCards,
     )
-    for (const query of ['フェス', 'HATSUBOSHI_FES']) {
+    for (const query of ['フェス', 'ふぇす', 'ﾌｪｽ', 'HATSUBOSHI_FES']) {
       expect(await search.execute({ query }, executionOptions)).toMatchObject({
         total: 1,
         cards: [{ name: card.name }],

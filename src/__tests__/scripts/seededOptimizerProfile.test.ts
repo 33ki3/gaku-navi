@@ -84,7 +84,8 @@ describe('seed付きOptimizer点数設定', () => {
     const profiles = Array.from({ length: seededOptimizerProfileCount }, (_, index) =>
       createSeededOptimizerProfile('run-seed', index + 1, scenario),
     )
-    const hifProfile = createSeededOptimizerProfile('run-seed', 1, enums.ScenarioType.Hif)
+    expect(profiles).toHaveLength(50)
+    expect(new Set(profiles.map(({ initialParams }) => JSON.stringify(initialParams))).size).toBe(10)
     const distributions = profiles.map(({ lessonCounts }) =>
       Object.values(lessonCounts)
         .filter((count) => count > 0)
@@ -94,7 +95,8 @@ describe('seed付きOptimizer点数設定', () => {
     expect(distributions).toContainEqual([4, 1])
     expect(distributions).toContainEqual([5])
 
-    for (const profile of profiles) {
+    for (const [index, profile] of profiles.entries()) {
+      const hifProfile = createSeededOptimizerProfile('run-seed', index + 1, enums.ScenarioType.Hif)
       expect(profile.scenario).toBe(scenario)
       expect(profile.difficulty).toBe(difficulty)
       expect(Object.keys(profile.scheduleSelections)).toHaveLength(schedule.length)

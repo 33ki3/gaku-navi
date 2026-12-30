@@ -10,6 +10,8 @@ import {
   createSeededRandom,
   createSeededSharedInitialParams,
   createSeededSharedParamBonusPercent,
+  optimizerRandomRounds,
+  optimizerRoundSeed,
   randomIntegerInRange,
 } from './seededOptimizerRandom'
 import {
@@ -20,7 +22,9 @@ import {
   toParameterValues,
 } from './seededOptimizerSchedule'
 
-const profileCount = 5
+const profilesPerRound = 5
+/** 1組につき各シナリオで5通りの予定を選ぶ */
+export const seededOptimizerProfileCount = profilesPerRound * optimizerRandomRounds
 const hifLessonAllocations: readonly HifLessonAllocation[] = ['hif-7-1', 'hif-6-2', 'hif-8']
 const hajimeLessonAllocations = ['hajime-4-1', 'hajime-5'] as const
 
@@ -42,12 +46,15 @@ interface SeededOptimizerProfile {
 
 /** seedとsampleからHIFまたは初のランダム条件を再現する */
 export function createSeededOptimizerProfile(
-  seed: string,
-  sample: number,
+  runSeed: string,
+  sampleNumber: number,
   scenario: SeededOptimizerScenario = enums.ScenarioType.Hif,
 ): SeededOptimizerProfile {
-  if (!Number.isInteger(sample) || sample < 1) throw new Error('sample must be a positive integer')
+  if (!Number.isInteger(sampleNumber) || sampleNumber < 1) throw new Error('sample must be a positive integer')
 
+  // 同じ組のHIFと初で属性と点数設定をそろえ、予定だけを変える
+  const seed = optimizerRoundSeed(runSeed, Math.ceil(sampleNumber / profilesPerRound))
+  const sample = ((sampleNumber - 1) % profilesPerRound) + 1
   const randomSettings = buildSeededOptimizerRandomSettings(seed)
   const settingsSeed = `${seed}:shared-settings`
   const initialParams = createSeededSharedInitialParams(`${settingsSeed}:initial-params`)
@@ -147,6 +154,3 @@ function selectAllocation<T extends string>(seed: string, sample: number, alloca
   if (!allocation) throw new Error(`No ${label} was selected for sample ${sample}`)
   return allocation
 }
-
-/** ランダム条件5件で各シナリオの配分を複数プランへ適用する */
-export const seededOptimizerProfileCount = profileCount

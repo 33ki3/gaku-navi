@@ -14,17 +14,7 @@ function observation(
     scenarioHash?: string
     randomProfile?: Record<string, unknown>
     selectedCards?: string[]
-    lineup?: {
-      totalScore: number
-      members: Array<{
-        name: string
-        parameterType: string
-        uncap: number
-        isRental: boolean
-        cardScore: number
-        parameterBonus?: number
-      }>
-    }
+    lineup?: CalculationObservation['lineup']
   } = {},
 ): CalculationObservation {
   return {
@@ -40,7 +30,7 @@ function observation(
 }
 
 describe('計算回帰レポート', () => {
-  it('一致したランダム条件もseedとprofileを記録する', () => {
+  it('ランダム条件は入力差分を先に表示し、一致した編成も再現用の設定とともに確認できる', () => {
     const profile = {
       seed: 'run-seed',
       sample: 1,
@@ -52,47 +42,38 @@ describe('計算回帰レポート', () => {
     const lineup = {
       totalScore: 100,
       members: [
-        { name: 'ダンスカード', parameterType: 'dance', uncap: 4, isRental: false, cardScore: 240, parameterBonus: 0 },
-        {
-          name: 'ボーカルカード',
-          parameterType: 'vocal',
-          uncap: 4,
-          isRental: false,
-          cardScore: 210,
-          parameterBonus: 60,
-        },
+        { name: 'ダンスカード', parameterType: 'dance', uncap: 4, isRental: false, cardScore: 240 },
+        { name: 'ボーカルカード', parameterType: 'vocal', uncap: 4, isRental: false, cardScore: 210 },
       ],
     }
-    const report = compareCalculationObservations(
+    const results = (changed: boolean) =>
       new Map([
         ['optimization-random-01', observation('optimization-random-01', 100, { randomProfile: profile, lineup })],
-      ]),
-      new Map([
-        ['optimization-random-01', observation('optimization-random-01', 100, { randomProfile: profile, lineup })],
-      ]),
-      { seed: 'run-seed', baseStatus: 'success', headStatus: 'success' },
+        [
+          'optimization-random-02',
+          observation('optimization-random-02', 100, {
+            randomProfile: { ...profile, sample: 2 },
+            lineup,
+            scenarioHash: changed ? 'updated-input' : 'original-input',
+          }),
+        ],
+      ])
+    const meta = { seed: 'run-seed', baseStatus: 'success', headStatus: 'success' }
+    const unchanged = renderCalculationRegressionReport(
+      compareCalculationObservations(results(false), results(false), meta),
     )
+    expect(unchanged).toContain('ランダム条件（比較 2件 / 差分 0件 / 計算エラー 0件 / 比較元なし 0件 / 削除 0件）')
+    expect(unchanged).toContain('ボーカルカード')
+    expect(unchanged).toContain('再現用プロフィール')
 
+    const report = compareCalculationObservations(results(false), results(true), meta)
     const markdown = renderCalculationRegressionReport(report)
-
-    expect(report.changes).toHaveLength(0)
-    expect(report.comparedScenarios[0]?.plan).toBe('センス')
-    expect(report.randomizedProfiles[0]).toMatchObject({
-      id: 'optimization-random-01',
-      description: 'condition optimization-random-01',
-      profile,
-      plan: 'センス',
-      baseScore: 100,
-      headScore: 100,
-      baseLineup: lineup,
-      headLineup: lineup,
-      inputChanged: false,
-      baselinePresent: true,
-      changed: false,
-    })
+    expect(report.changes).toHaveLength(1)
     expect(markdown).toContain('run-seed')
-    expect(markdown).toContain('| 状態 | 条件 | プラン | 変更前の総合点 | 変更後の総合点 | 差 |')
-    expect(markdown).toContain('✅ 一致')
+    expect(markdown).toContain('ランダム条件（比較 2件 / 差分 1件 / 計算エラー 0件 / 比較元なし 0件 / 削除 0件）')
+    expect(markdown).toContain('ランダム条件2')
+    expect(markdown.indexOf('ランダム条件2')).toBeLessThan(markdown.indexOf('ランダム条件1'))
+    expect(markdown).toContain('⚠️ 入力差分')
     expect(markdown).toContain('変更前後共通の最適編成')
     expect(markdown).toContain('| タイプ | カード | 凸数 | カード点（連携・パラボ込み） |')
     expect(markdown).not.toContain('うちパラボ')
@@ -104,6 +85,34 @@ describe('計算回帰レポート', () => {
     expect(markdown).toContain('パラメータボーナス Vo 30%・Da 25%・Vi 40%')
     expect(markdown).toContain('"scheduleSelections"')
     expect(markdown).toContain('<summary>再現用プロフィール（JSON）</summary>')
+  })
+
+  it.each([0, 1, 300])('300件中エラーが%d件でも、エラー、差分、一致の順で30件まで表示する', (errors) => {
+    const base = new Map<string, CalculationObservation>()
+    const head = new Map<string, CalculationObservation>()
+    for (let i = 1; i <= 300; i++) {
+      const id = `optimization-random-${String(i).padStart(3, '0')}`
+      base.set(id, observation(id, 100))
+      if (i > 300 - errors) head.set(id, { ...observation(id, 100), error: 'テスト用エラー' })
+      else head.set(id, observation(id, i === 299 ? 200 : 100))
+    }
+    const report = compareCalculationObservations(base, head, {
+      seed: 'run',
+      baseStatus: 'success',
+      headStatus: errors ? 'failure' : 'success',
+    })
+    const markdown = renderCalculationRegressionReport(report)
+    expect(report.failures).toHaveLength(errors)
+    expect(markdown).toContain('全300件中30件を表示。以降270件を省略しました。')
+    expect(markdown.match(/<summary>condition optimization-random-/g)).toHaveLength(30)
+    expect(markdown.match(/テスト用エラー/g) ?? []).toHaveLength(Math.min(errors, 30))
+    if (errors === 1)
+      expect(markdown.indexOf('optimization-random-300')).toBeLessThan(markdown.indexOf('optimization-random-299'))
+    if (errors < 300) {
+      expect(markdown).toContain('⚠️ 計算差分')
+      expect(markdown.indexOf('optimization-random-299')).toBeLessThan(markdown.indexOf('optimization-random-001'))
+    }
+    expect(markdown).not.toContain('比較した計算結果に差分はありません')
   })
 
   it('計算値の差分と入力条件の変更を別々に記録する', () => {
@@ -197,7 +206,7 @@ describe('計算回帰レポート', () => {
     expect(markdown).toContain('# 計算回帰テスト')
     expect(markdown).toContain('| HIF / Vo7・Da1 | センス |')
     expect(markdown).toContain('最適編成（変更前 / アプリの結果）')
-    expect(markdown).toContain('カード点（パラボ除外）')
+    expect(markdown.match(/カード点（連携・パラボ込み）/g)).toHaveLength(2)
     expect(markdown).toContain('| Vo | Base Vo | 2凸 | 240 |')
     expect(markdown).toContain('最適編成（変更後 / アプリの結果）')
     expect(markdown).toContain('| Vo | Voカード | 4凸 | 320 |')
@@ -215,8 +224,9 @@ describe('計算回帰レポート', () => {
 
     const markdown = renderCalculationRegressionReport(report)
 
-    expect(report.randomizedProfiles[0]).toMatchObject({ baselinePresent: false, changed: true })
-    expect(markdown).toContain('変更前に比較条件がありません。変更後の結果を表示します。')
+    expect(report.changes).toHaveLength(0)
+    expect(markdown).toContain('ランダム条件（比較 0件 / 差分 0件 / 計算エラー 0件 / 比較元なし 1件 / 削除 0件）')
+    expect(markdown).toContain('再現用プロフィール')
     expect(markdown).not.toContain('変更前後の計算結果は一致しました。')
   })
 })

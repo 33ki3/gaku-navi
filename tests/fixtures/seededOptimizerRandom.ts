@@ -3,6 +3,14 @@ import * as constant from '../../src/constant'
 import type { ParameterValues } from '../../src/types/card'
 import * as enums from '../../src/types/enums'
 
+/** 計算回帰とCP-SATで、属性・初期値・パラボを変えて検証する回数 */
+export const optimizerRandomRounds = 10
+
+/** 1組目は元のシードで再現し、2組目以降も実行シードと組番号から再現できるようにする */
+export function optimizerRoundSeed(seed: string, round: number): string {
+  return round === 1 ? seed : `${seed}:round:${round}`
+}
+
 /** 両シナリオの設定で共通して使う基準値 */
 type ScenarioParameterValues = Record<typeof enums.ScenarioType.Hajime | typeof enums.ScenarioType.Hif, ParameterValues>
 

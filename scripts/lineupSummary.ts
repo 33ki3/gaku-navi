@@ -73,11 +73,8 @@ export function renderLineupTable(value: unknown, totalScore?: number): string {
     ? cardScores.reduce((total, score) => total + score, 0)
     : undefined
 
-  // 旧形式の観測には単体パラボがないため、0点と見なさず集計範囲を明記する
-  const includesBonus = sortedMembers.every((member) => firstNumber(member.parameterBonus) !== undefined)
-  const scoreLabel = includesBonus ? 'カード点（連携・パラボ込み）' : 'カード点（パラボ除外）'
   return [
-    `| タイプ | カード | 凸数 | ${scoreLabel} |`,
+    '| タイプ | カード | 凸数 | カード点（連携・パラボ込み） |',
     '| --- | --- | ---: | ---: |',
     ...sortedMembers.map((member) => {
       const type = parameterTypeLabel(member.parameterType) || '—'

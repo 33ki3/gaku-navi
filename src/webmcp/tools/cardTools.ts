@@ -2,6 +2,7 @@
 import i18n from '../../i18n'
 import * as webMcpConstant from '../constants'
 import type { WebMcpToolFactoryContext } from '../context'
+import { readCalculationInput, withOptionalDetails } from '../context'
 import { parseCardDetailSections, parseSearchLimit, parseSearchOffset } from '../input'
 import {
   createCardDetail,
@@ -9,8 +10,9 @@ import {
   createCardSummary,
   createPageInfo,
   createScoreResult,
+  createScoreSummary,
 } from '../results'
-import { readOnlyAnnotations } from '../schemas'
+import { readOnlyAnnotations, searchPageProperties } from '../schemas'
 import {
   WebMcpCardDetailSection,
   WebMcpErrorCode,
@@ -34,19 +36,8 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Query]: { type: 'string', description: i18n.t('webmcp.schema.search_query') },
-          [WebMcpSchemaField.Limit]: {
-            type: 'integer',
-            minimum: 1,
-            maximum: webMcpConstant.WEB_MCP_MAX_SEARCH_LIMIT,
-            default: webMcpConstant.WEB_MCP_DEFAULT_SEARCH_LIMIT,
-          },
-          [WebMcpSchemaField.Offset]: {
-            type: 'integer',
-            minimum: 0,
-            maximum: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET,
-            default: 0,
-          },
+          [WebMcpSchemaField.Query]: { type: 'string' },
+          ...searchPageProperties,
         },
         additionalProperties: false,
       },
@@ -69,12 +60,9 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
             WebMcpErrorCode.InvalidInput,
             i18n.t('webmcp.messages.invalid_search_limit', { max: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET }),
           )
-        const query = (queryValue ?? '').trim().toLocaleLowerCase('ja-JP')
-        // 検索語をカード属性の連結テキストへ照合し、指定された件数だけ返す
-        const cards = context
-          .getRuntime()
-          .getCards()
-          .filter((card) => query === '' || createCardSearchText(card).includes(query))
+        const query = (queryValue ?? '').trim().toLowerCase()
+        const allCards = context.getRuntime().getCards()
+        const cards = query ? allCards.filter((card) => createCardSearchText(card).includes(query)) : allCards
         return {
           query: queryValue ?? '',
           total: cards.length,
@@ -90,7 +78,7 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Name]: { type: 'string', description: i18n.t('webmcp.schema.card_name') },
+          [WebMcpSchemaField.Name]: { type: 'string' },
           [WebMcpSchemaField.Sections]: {
             type: 'array',
             maxItems: Object.values(WebMcpCardDetailSection).length,
@@ -124,25 +112,26 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
         return { card: createCardDetail(card, sections) }
       },
     },
-    {
+    withOptionalDetails({
       name: WebMcpToolName.GetSupportCardScore,
       title: i18n.t('webmcp.tools.get_support_card_score.title'),
       description: i18n.t('webmcp.tools.get_support_card_score.description'),
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Name]: { type: 'string', description: i18n.t('webmcp.schema.card_name') },
+          [WebMcpSchemaField.Name]: { type: 'string' },
         },
         required: [WebMcpSchemaField.Name],
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations,
-      execute: (input) => {
+      execute: (input, includeDetails) => {
         // カードと計算条件を同じ開始時点でそろえ、読み取り途中の条件混在を防ぐ
         if (typeof input.name !== 'string' || input.name.trim() === '') {
           return context.createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.name_required'))
         }
-        const snapshot = context.getRuntime().getCalculationSnapshot()
+        const runtime = context.getRuntime()
+        const snapshot = readCalculationInput(runtime)
         const card = snapshot.cardByName.get(input.name)
         if (!card) {
           return context.createToolError(
@@ -150,8 +139,14 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
             i18n.t('webmcp.messages.card_not_found', { cardName: input.name }),
           )
         }
-        return { card: createCardSummary(card), ...createScoreResult(snapshot, card) }
+        // 一覧の0点には未所持も含む。0点や一覧がない場合だけ採点結果の有無を確認する
+        const total = runtime.cardScores?.get(card.name)
+        const score =
+          !includeDetails && total
+            ? createScoreSummary(snapshot, card, total)
+            : createScoreResult(snapshot, card, runtime.getCardResult(card.name), includeDetails)
+        return { card: createCardSummary(card), ...score }
       },
-    },
+    }),
   ]
 }

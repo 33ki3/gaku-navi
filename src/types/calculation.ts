@@ -6,8 +6,8 @@
  */
 import type { DomainDigest, DomainRevision } from './application'
 import type { CardCountCustom, ParameterValues, ScoreSettings, SupportCard } from './card'
-import type { ActionIdType, ActivityIdType, CardType, DifficultyType, PlanType, ScenarioType, UncapType } from './enums'
-import type { SpRateConstraint, TypeCountValues, UnitSimulatorSettings } from './unit'
+import type { ActionIdType, ActivityIdType, DifficultyType, ScenarioType, UncapType } from './enums'
+import type { UnitSimulatorSettings } from './unit'
 
 /** カードスコア計算へ渡す、設定から導出した共有入力 */
 export interface CardScoreCalculationContext {
@@ -105,42 +105,7 @@ export interface ScoreSettingsVariantPatch {
 }
 
 /** 最適編成設定へ適用する一時差分 */
-export interface UnitSettingsVariantPatch {
-  /** 育成プラン */
-  plan?: PlanType
-  /** 許可するサポートタイプ */
-  allowedTypes?: CardType[]
-  /** SP発生率の枚数制約 */
-  spConstraint?: SpRateConstraint
-  /** タイプ別最小枚数 */
-  typeCountMin?: TypeCountValues
-  /** タイプ別最大枚数 */
-  typeCountMax?: TypeCountValues
-  /** サポート外パラメータボーナス% */
-  paramBonusPercent?: ParameterValues
-  /** 選択中のレンタルカード名。固定一覧と組み合わせてレンタル固定を判定する */
-  rentalCardName?: string | null
-  /** 採用を固定するカード（レンタル名と一致すればレンタル枠で固定） */
-  lockedCards?: string[]
-  /** 画面のスロット順で保持する選択カード。nullはその位置の空き枠 */
-  selectedCards?: (string | null)[]
-  /** 自動候補から除外するカード */
-  excludedCardNames?: string[]
-  /** 初期パラメータ */
-  initialParams?: ParameterValues
-  /** パラメータ上限 */
-  paramCapOverride?: number | null
-  /** レンタル枠のロックを統一するか */
-  unifyRentalLock?: boolean
-  /** コンテスト用スキルカード獲得サポートを除外するか */
-  excludeContestSkillCards?: boolean
-  /** コンテスト用メモリ化Pアイテム獲得サポートを除外するか */
-  excludeContestPItems?: boolean
-  /** 除外設定を無視するか */
-  ignoreCardExclusions?: boolean
-  /** 総当たり候補枚数 */
-  exhaustiveCandidateLimit?: number
-}
+export type UnitSettingsVariantPatch = Partial<UnitSimulatorSettings>
 
 /** 固定した計算条件へ適用する一時差分 */
 export interface CalculationVariantPatch {

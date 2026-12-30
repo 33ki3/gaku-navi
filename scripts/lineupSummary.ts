@@ -44,6 +44,15 @@ export function uncapLabel(value: unknown): string {
   return '不明'
 }
 
+export function planLabel(value: unknown): string {
+  if (typeof value !== 'string' || !value) return '—'
+  const labels: Record<string, string> = { sense: 'センス', logic: 'ロジック', anomaly: 'アノマリー' }
+  return labels[value.toLowerCase()] ?? value
+}
+
+export const scoreGuide =
+  'カード点は本体点、連携点、そのカード単独のパラボの合計です。総合点は初期値なども含み、パラボは編成全体の倍率で上昇機会ごとに切り捨てます。'
+
 /** カード名・凸数・カード点を同じ列構成の編成表へ変換する */
 export function renderLineupTable(value: unknown, totalScore?: number): string {
   if (!Array.isArray(value)) return '編成データがありません。'
@@ -64,8 +73,11 @@ export function renderLineupTable(value: unknown, totalScore?: number): string {
     ? cardScores.reduce((total, score) => total + score, 0)
     : undefined
 
+  // 旧形式の観測には単体パラボがないため、0点と見なさず集計範囲を明記する
+  const includesBonus = sortedMembers.every((member) => firstNumber(member.parameterBonus) !== undefined)
+  const scoreLabel = includesBonus ? 'カード点（連携・パラボ込み）' : 'カード点（パラボ除外）'
   return [
-    '| タイプ | カード | 凸数 | カード点（連携込み） |',
+    `| タイプ | カード | 凸数 | ${scoreLabel} |`,
     '| --- | --- | ---: | ---: |',
     ...sortedMembers.map((member) => {
       const type = parameterTypeLabel(member.parameterType) || '—'

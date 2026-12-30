@@ -5,7 +5,7 @@ import type { createAchievementCalculatorQuery } from '../application/query/achi
 
 import * as constant from '../constant'
 import { ApplicationUiAction } from '../types/enums'
-import { createEmptyResult } from '../utils/calculator/calculateCard'
+import { createEmptyResult } from '../utils/calculator/emptyCardResult'
 import type { WebMcpUiCommand } from '../webmcp/types'
 import type { ApplicationCommands } from './useApplicationCommands'
 import type { AppOptionsState } from './useAppOptions'
@@ -74,6 +74,7 @@ export function useApplicationWebMcp({
     [dataManagementOpen, options.isOpen, state.ui],
   )
 
+  const { getCardResult } = state.scores
   const controlUi = useCallback(
     (command: WebMcpUiCommand) => {
       switch (command.action) {
@@ -134,7 +135,7 @@ export function useApplicationWebMcp({
           // 点数結果がまだないカードも、0点の内訳画面を開けるようにする
           const card = state.userCards.allCardByName.get(command.cardName)
           if (!card) return
-          const result = state.scores.cardResults.get(command.cardName) ?? createEmptyResult(card)
+          const result = getCardResult(command.cardName) ?? createEmptyResult(card)
           state.ui.setScoreBreakdown({ card, result })
           return
         }
@@ -176,10 +177,10 @@ export function useApplicationWebMcp({
     },
     [
       closeUnitSimulator,
+      getCardResult,
       navigation,
       options,
       setDataManagementOpen,
-      state.scores.cardResults,
       state.ui,
       state.userCards.allCardByName,
       state.userCards.userCards,
@@ -194,22 +195,12 @@ export function useApplicationWebMcp({
     getCards: () => state.userCards.allCards,
     getCardByName: () => state.userCards.allCardByName,
     getCalculationSnapshot: state.getCalculationSnapshot,
-    // 一覧条件は外部へ渡す前に配列へ変換し、現在の選択肢を安全に返す
-    getFilterState: () => ({
-      searchTerm: state.filters.searchTerm,
-      rarities: [...state.filters.selectedRarities],
-      types: [...state.filters.selectedTypes],
-      plans: [...state.filters.selectedPlans],
-      spOnly: state.filters.spOnly,
-      abilityKeywords: [...state.filters.selectedAbilityKeywords],
-      eventFilters: [...state.filters.selectedEventFilters],
-      sources: [...state.filters.selectedSources],
-      uncaps: [...state.filters.selectedUncaps],
-      countCustom: [...state.filters.selectedCountCustom],
-      cardExclusionFilters: [...state.filters.selectedCardExclusionFilters],
-      sortMode: state.filters.sortMode,
-      sortReverse: state.filters.sortReverse,
-    }),
+    getCalculationInput: state.getCalculationInput,
+    getCardResult: state.scores.getCardResult,
+    cardScores: state.scores.cardScores,
+    effectiveCounts: state.scores.effectiveCounts,
+    // 外部向けの複製は結果生成時に行う
+    getFilterState: () => state.filters.draftState,
     // 表示設定とユーザー定義サポートは読み取りだけをruntimeへ渡し、更新はcommandへ統一する
     getPreferences: () => options.preferences,
     getUserSupports: () => state.userCards.userCards,

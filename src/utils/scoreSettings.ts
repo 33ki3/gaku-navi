@@ -6,8 +6,8 @@
  */
 
 import * as constant from '../constant'
-import type { ScheduleWeekData } from '../data'
-import * as data from '../data'
+import type { ScheduleWeekData } from '../data/score'
+import * as data from '../data/score'
 import type { TranslationKey } from '../i18n'
 import type { ScenarioScheduleSelections } from '../types/calculation'
 import type { ActionCounts, ParameterValues, ScoreSettings, ScoreSettingsBase } from '../types/card'

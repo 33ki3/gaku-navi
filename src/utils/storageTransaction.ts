@@ -74,53 +74,16 @@ export function createStorageSnapshot(
 }
 
 /**
- * 保存前の値に保存対象の全キーが含まれているか確認する
+ * 保存前・保存後・復元後の各段階で、対象キーの値を読み直して照合する
  *
- * @param entries - 保存対象のキーと値
- * @param snapshot - 保存前に取得した値
- * @returns 保存前の値にないキーの一覧
- */
-function findMissingSnapshotKeys(entries: readonly StorageEntry[], snapshot: StorageSnapshot): string[] {
-  return [...new Set(entries.map(([key]) => key))].filter((key) => !snapshot.has(key))
-}
-
-/**
- * 指定キーの現在値が意図した保存値と一致するか検証する
- *
- * @param entries - 確認するキーと期待値
- * @param storage - 使用する保存先。省略時はブラウザの保存領域
- * @returns すべて一致したか、キーごとの不一致
- */
-function verifyEntries(
-  entries: readonly StorageEntry[],
-  storage?: StorageAdapter,
-): { ok: true } | { ok: false; issues: StorageOperationIssue[] } {
-  const issues: StorageOperationIssue[] = []
-  const expected = new Map(entries)
-  for (const [key, value] of expected) {
-    try {
-      const target = resolveStorage(storage)
-      if (target.getItem(key) !== value) {
-        issues.push({ phase: StorageOperationPhase.Verify, key })
-      }
-    } catch {
-      issues.push({ phase: StorageOperationPhase.Verify, key })
-    }
-  }
-  return issues.length > 0 ? { ok: false, issues } : { ok: true }
-}
-
-/**
- * 保存前の値へ戻した後、元の値になったことを確認する
- *
- * @param snapshot - 確認する元の値
+ * @param snapshot - この段階で期待する値
  * @param phase - 不一致時に記録する処理段階
  * @param storage - 使用する保存先。省略時はブラウザの保存領域
  * @returns 復元後の一致結果
  */
 function verifySnapshot(
-  snapshot: StorageSnapshot,
-  phase: StorageOperationPhaseType = StorageOperationPhase.Rollback,
+  snapshot: ReadonlyMap<string, string | null>,
+  phase: StorageOperationPhaseType,
   storage?: StorageAdapter,
 ): { ok: true } | { ok: false; unknown: boolean; issues: StorageOperationIssue[] } {
   const issues: StorageOperationIssue[] = []
@@ -228,7 +191,9 @@ export function applyStorageEntries(
   snapshot: StorageSnapshot,
   storage?: StorageAdapter,
 ): StorageTransactionResult {
-  const missingSnapshotKeys = findMissingSnapshotKeys(entries, snapshot)
+  // 同じキーが複数回指定された場合、保存と照合の両方で最後の値を使う
+  const expected = new Map(entries)
+  const missingSnapshotKeys = [...expected.keys()].filter((key) => !snapshot.has(key))
   if (missingSnapshotKeys.length > 0) {
     return {
       outcome: StorageTransactionOutcome.SnapshotFailed,
@@ -249,10 +214,8 @@ export function applyStorageEntries(
     }
   }
 
-  // 同じキーを複数回含む場合は、最後に指定された値を変更判定に使う
-  const targetEntries = [...new Map(entries)]
-  const changed = targetEntries.some(([key, value]) => snapshot.get(key) !== value)
-  if (!changed) {
+  const changes = [...expected].filter(([key, value]) => snapshot.get(key) !== value)
+  if (changes.length === 0) {
     return { outcome: StorageTransactionOutcome.Committed, changed: false, writtenKeys: [], issues: [] }
   }
 
@@ -268,10 +231,10 @@ export function applyStorageEntries(
     )
   }
   // 対象キーを順番に保存し、途中で失敗したら保存前の値へ戻す
-  for (const [key, value] of entries) {
+  for (const [key, value] of changes) {
     try {
       target.setItem(key, value)
-      if (!writtenKeys.includes(key)) writtenKeys.push(key)
+      writtenKeys.push(key)
     } catch {
       return createFailureResult(
         restoreStorageSnapshot(snapshot, storage),
@@ -281,8 +244,8 @@ export function applyStorageEntries(
     }
   }
 
-  // 例外がなくても、保存後に読み直して意図した値になったか確認する
-  const verification = verifyEntries(entries, storage)
+  // 書き込みを省いた項目も含め、別タブからの更新や意図しない値を検出する
+  const verification = verifySnapshot(expected, StorageOperationPhase.Verify, storage)
   if (!verification.ok) {
     // 他タブの変更や読み取り不能で保存後の状態を特定できない場合は、
     // さらに上書きせず結果不明にする

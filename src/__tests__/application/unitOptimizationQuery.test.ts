@@ -16,7 +16,8 @@ import { createTestCardByName } from '../fixtures/cards'
 
 const cardByName = createTestCardByName()
 
-vi.mock('../../application/unitOptimizerRunner', () => ({
+vi.mock(import('../../application/unitOptimizerRunner'), async (original) => ({
+  ...(await original()),
   runUnitOptimizer: vi.fn(),
 }))
 

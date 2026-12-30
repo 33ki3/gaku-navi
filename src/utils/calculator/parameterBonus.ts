@@ -5,8 +5,7 @@
  * パラメータボーナスの対象となる値（Vo/Da/Vi）を推定する
  */
 
-import * as constant from '../../constant'
-import * as data from '../../data'
+import * as data from '../../data/score'
 import * as examData from '../../data/score/exam'
 import * as hifScheduleMaster from '../../data/score/hifScheduleMaster'
 import type { ParameterValues, ScoreSettings } from '../../types/card'
@@ -254,23 +253,6 @@ export function resolveParameterBonusRows(settings: ScoreSettings): ParameterVal
     settings.hifLessonSplitSub,
     settings.hifExamRatios,
   )
-}
-
-/**
- * 上昇機会ごとにボーナスを切り捨て、対象属性の加点を合算する
- *
- * @param rows - 1回の上昇機会ごとのVo/Da/Vi値
- * @param percent - Vo/Da/Viごとのボーナス率
- * @returns 各行で切り捨てたVo/Da/Viのボーナス合計
- */
-export function calculateParameterBonus(rows: readonly ParameterValues[], percent: ParameterValues): ParameterValues {
-  const total: ParameterValues = { vocal: 0, dance: 0, visual: 0 }
-  for (const row of rows) {
-    total.vocal += Math.floor((row.vocal * percent.vocal) / constant.PERCENT_DIVISOR)
-    total.dance += Math.floor((row.dance * percent.dance) / constant.PERCENT_DIVISOR)
-    total.visual += Math.floor((row.visual * percent.visual) / constant.PERCENT_DIVISOR)
-  }
-  return total
 }
 
 /**

@@ -10,6 +10,7 @@ import { PItemBodyActionMap, TriggerActionMap } from '../../data/score'
 import { AbilityExceptionMap } from '../../data/score/abilityException'
 import { getSchedule } from '../../data/score/abilityValue'
 import * as enums from '../../types/enums'
+import { hasAbilityKeyword } from '../../utils/cardQuery'
 
 /** レアリティ×凸数の全組み合わせで最大レベルが正しく定義されていること */
 describe('maxLevel', () => {
@@ -156,6 +157,16 @@ describe('effectLabelResolver', () => {
 /** 全アビリティキーワードのバッジ色とトリガーマッピングが存在すること */
 describe('abilityKeyword', () => {
   const keywords = Object.values(enums.AbilityKeywordType)
+
+  it('表示順・重複・採点対象外を含めて全サポートのバッジが個別判定と一致する', () => {
+    const badges = data.buildAbilityBadgeMap(data.AllCards)
+    for (const card of data.AllCards) {
+      const expected = Array.from(data.AbilityKeywordMap.values())
+        .filter(({ id }) => hasAbilityKeyword(card, id, true))
+        .map(({ badge }) => badge)
+      expect(badges.get(card.name) ?? [], card.name).toEqual(expected)
+    }
+  })
 
   it.each(keywords)('AbilityKeywordMap.get(%s) がエントリを返す', (keyword) => {
     const entry = data.AbilityKeywordMap.get(keyword)

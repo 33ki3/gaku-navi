@@ -7,47 +7,98 @@
 import * as constant from '../constant'
 import type { ApplicationOperationStatusType } from '../types/application'
 import { ApplicationOperationStatus } from '../types/application'
+import type { SupportCard } from '../types/card'
 import type { UnitResult } from '../types/unit'
 import type { OptimizeInput } from '../types/unitOptimizer'
 import type {
-  UnitOptimizerWorkerInput,
   UnitOptimizerWorkerRequestMessage,
   UnitOptimizerWorkerResponseMessage,
 } from '../types/unitOptimizerWorker'
 import { UnitOptimizerWorkerMessageType } from '../types/unitOptimizerWorker'
-import { exhaustiveOptimizeAsync } from '../utils/unitSimulator'
+import {
+  encodeOptimizerRequest,
+  readOptimizerResponse,
+  runUnitOptimizerWasm,
+} from '../utils/unitOptimizer/unitOptimizerWasm'
+import { getOptimizerPlanCards } from '../utils/unitOptimizer/unitScoringContext'
+import { cardScoringModule } from '../utils/wasm/scoringInstance'
+import { decodeWasmMessage } from '../utils/wasm/wasmProtocol'
 
-/** 進捗と結果を通知する最適化の実行設定 */
-interface RunOptimizerOptions {
+function createOptimizerWorker() {
+  return new Worker(new URL('../workers/unitOptimizerWorker.ts', import.meta.url), { type: 'module' })
+}
+
+/**
+ * 比較処理または編成パネル単位で、待機中のWorkerを1個だけ次の計算へ引き渡す
+ *
+ * @param idleMs - 待機中の解放期限。比較処理は終了時に必ず解放するため指定不要
+ * @returns 待機中のWorkerと要求番号の管理操作
+ */
+export function createUnitOptimizerWorkerSlot(idleMs?: number) {
+  let idle: { worker: Worker; cards?: readonly SupportCard[] } | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const take = () => {
+    clearTimeout(timer)
+    const entry = idle
+    idle = null
+    return entry
+  }
+  const dispose = () => take()?.worker.terminate()
+  const put = (worker: Worker, cards?: readonly SupportCard[]) => {
+    dispose()
+    idle = { worker, cards }
+    if (idleMs !== undefined) timer = setTimeout(dispose, idleMs)
+  }
+  return {
+    nextRequestId: 0,
+    take,
+    dispose,
+    put,
+    // パネルを開いた時点で起動だけ済ませる。設定が落ち着くまでカードも条件も送らない
+    prepare() {
+      if (idle || typeof Worker === 'undefined') return
+      try {
+        const worker = createOptimizerWorker()
+        worker.onerror = () => {
+          if (idle?.worker === worker) dispose()
+        }
+        put(worker)
+      } catch {
+        // 起動できなければ、計算要求時の通常の代替処理に任せる
+      }
+    },
+  }
+}
+
+type UnitOptimizerWorkerSlot = ReturnType<typeof createUnitOptimizerWorkerSlot>
+
+/** 画面の探索と条件比較で共通の入力と実行環境 */
+interface OptimizerRequest {
   /** 最適化入力 */
   input: OptimizeInput
-  /** 実行を中断するか確認する関数 */
-  isCancelled: () => boolean
-  /** 外部からの中断通知。省略時は従来のisCancelledだけを使う */
+  /** 同じパネル・比較内の再利用に使う保管先 */
+  workerSlot?: UnitOptimizerWorkerSlot
+  /** 外部からの中断通知 */
   signal?: AbortSignal
-  /** 進捗通知（done / total 件数） */
+}
+
+/** 探索中の中断条件と経過通知 */
+interface OptimizerCallbacks {
+  isCancelled: () => boolean
   onProgress: (done: number, total: number) => void
-  /** 途中経過ベスト結果通知 */
   onBetter: (result: UnitResult) => void
+}
+
+/** コールバックで結果を受け取る場合は正常終了と中断を分けて扱う */
+interface RunOptimizerOptions extends OptimizerRequest, OptimizerCallbacks {
   /** 完了通知（キャンセルされた場合は呼ばれない） */
   onDone: (result: UnitResult | null) => void
   /** AbortSignalまたはisCancelledで中断したときの通知 */
   onCancel?: () => void
 }
 
-/** 最適化を非同期で実行するための設定 */
-interface RunUnitOptimizerOptions {
-  /** 最適化入力 */
-  input: OptimizeInput
-  /** WebMCPや画面操作から渡される中断通知 */
-  signal?: AbortSignal
-  /** 中断通知以外の実行中断条件 */
-  isCancelled?: () => boolean
-  /** 進捗通知 */
-  onProgress?: (done: number, total: number) => void
-  /** 途中経過ベスト結果通知 */
-  onBetter?: (result: UnitResult) => void
-}
+/** Promiseで受け取る場合は進捗通知と中断条件を省略できる */
+type RunUnitOptimizerOptions = OptimizerRequest & Partial<OptimizerCallbacks>
 
 /** 非同期最適化の終了状態と結果 */
 interface UnitOptimizerRunResult {
@@ -58,16 +109,13 @@ interface UnitOptimizerRunResult {
 }
 
 /**
- * 補助スレッドまたは画面側で総当たり最適化を非同期実行する
+ * Workerで最適編成を探索する。Workerが使えない場合は画面側で実行し、同期計算中は中断できない
  *
- * 補助スレッドを利用できない場合や、起動・計算に失敗した場合は画面側でやり直す
- * 中断された場合は計算を止め、完了結果ではなく中断だけを通知する
- *
- * @param options - 実行オプション
- * @returns 起動した補助スレッド（画面側で実行した場合はnull）
+ * @param options - 編成条件、中断の判定と結果の通知先
+ * @returns 実行中のWorker。起動前に中断した場合や画面側で計算を始めた場合はnull
  */
 export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
-  const { input, isCancelled, signal, onProgress, onBetter, onDone, onCancel } = options
+  const { input, isCancelled, signal, onProgress, onBetter, onDone, onCancel, workerSlot } = options
   let activeWorker: Worker | null = null
   let finished = false
 
@@ -75,6 +123,17 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
   const shouldCancel = () => isSignalAborted() || isCancelled()
   let handleAbort = () => {}
   const cleanupSignal = () => signal?.removeEventListener(constant.ABORT_EVENT_NAME, handleAbort)
+  // 条件ごとの通知先と入力を切り離す。単発の計算や失敗したWorkerはここで終了する
+  const releaseWorker = (cards?: readonly SupportCard[]) => {
+    const worker = activeWorker
+    if (!worker) return
+    activeWorker = null
+    worker.onmessage = null
+    worker.onerror = null
+    worker.onmessageerror = null
+    if (workerSlot && cards) workerSlot.put(worker, cards)
+    else worker.terminate()
+  }
   // 中断時は完了通知を出さず、登録した中断監視だけを片付ける
   const notifyCancel = () => {
     if (finished) return
@@ -91,8 +150,7 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
   }
   // 中断通知を受けたら、補助スレッドを止めてから中断結果を確定する
   handleAbort = () => {
-    activeWorker?.terminate()
-    activeWorker = null
+    releaseWorker()
     notifyCancel()
   }
 
@@ -102,23 +160,10 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
   }
   signal?.addEventListener(constant.ABORT_EVENT_NAME, handleAbort, { once: true })
 
-  /**
-   * 画面側で最適化を実行する
-   *
-   * @returns 計算を開始し、結果は通知操作で受け取る
-   */
+  // 画面側の同期計算中は中断できないため、完了時にも中断状態を確認する
   const runOnMainThread = () => {
     if (finished) return
-    void exhaustiveOptimizeAsync(
-      input,
-      (done, total) => {
-        if (!shouldCancel()) onProgress(done, total)
-      },
-      shouldCancel,
-      (betterResult) => {
-        if (!shouldCancel()) onBetter(betterResult)
-      },
-    )
+    void runUnitOptimizerWasm(input)
       .then((result) => {
         if (finished) return
         if (shouldCancel()) {
@@ -133,29 +178,34 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
           notifyCancel()
           return
         }
-        console.error('Main-thread optimization failed:', error)
+        console.error('Main-thread Rust/WASM optimization failed:', error)
         finish(null)
       })
   }
 
-  // 補助スレッドを使えない環境では、画面側で同じ計算を続ける
   if (typeof Worker === 'undefined') {
     runOnMainThread()
     return null
   }
 
   try {
-    const worker = new Worker(new URL('../workers/unitOptimizerWorker.ts', import.meta.url), { type: 'module' })
+    // 同名カードの編集や並び替えも検出できるよう、対象カードの参照と順序を照合する
+    const cards = getOptimizerPlanCards(input)
+    const cached = workerSlot?.take()
+    // 起動しただけのWorkerは初回のカード一覧とWASMモジュールをまだ持っていない
+    const loaded = cached?.cards
+    const sameCards = loaded?.length === cards.length && cards.every((card, i) => card === loaded[i])
+    const worker = cached?.worker ?? createOptimizerWorker()
+    const requestId = workerSlot ? workerSlot.nextRequestId++ : undefined
     activeWorker = worker
     // 計算の準備中に中断された場合は、入力を送らずに終了する
     if (finished) {
-      worker.terminate()
-      activeWorker = null
+      releaseWorker()
       return null
     }
 
     worker.onmessage = (event: MessageEvent<UnitOptimizerWorkerResponseMessage>) => {
-      if (finished) return
+      if (finished || activeWorker !== worker || event.data.requestId !== requestId) return
       // 中断通知を受けた場合は、監視側で補助スレッドを止める
       if (shouldCancel()) {
         handleAbort()
@@ -172,51 +222,57 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
         return
       }
       if (message.type === UnitOptimizerWorkerMessageType.Done) {
-        // 計算が終わったら補助スレッドを片付けて結果を返す
-        worker.terminate()
-        activeWorker = null
-        finish(message.payload.result)
+        let result: UnitResult | null
+        try {
+          result = readOptimizerResponse(decodeWasmMessage(message.payload.output), input.cardByName)
+        } catch {
+          handleWorkerError()
+          return
+        }
+        releaseWorker(cards)
+        finish(result)
         return
       }
       if (message.type === UnitOptimizerWorkerMessageType.Error) {
-        // 補助スレッドで失敗した場合は、画面側で計算をやり直す
-        worker.terminate()
-        activeWorker = null
+        // 計算失敗時に同じ処理で画面をブロックしないよう、再試行せず結果なしで終了する
+        releaseWorker()
         console.error('Worker optimization failed:', message.payload.message)
-        runOnMainThread()
+        finish(null)
       }
     }
 
-    worker.onerror = () => {
-      if (finished) return
-      worker.terminate()
-      activeWorker = null
+    // Workerの異常や受信失敗時は、現在の条件だけを画面側で実行し直す
+    const handleWorkerError = () => {
+      if (finished || activeWorker !== worker) return
+      releaseWorker()
       if (shouldCancel()) {
         notifyCancel()
         return
       }
       runOnMainThread()
     }
+    worker.onerror = handleWorkerError
+    worker.onmessageerror = handleWorkerError
 
-    // 補助スレッドへ必要な計算条件だけを渡す
-    // カード一覧はそこで名前から探せる形にする
-    const workerPayload: UnitOptimizerWorkerInput = {
-      settings: input.settings,
-      scoreSettings: input.scoreSettings,
-      cardUncaps: input.cardUncaps,
-      cardCountCustom: input.cardCountCustom,
-      allCards: input.allCards,
-      excludedCardNames: input.excludedCardNames,
-    }
+    // 計算条件は毎回渡す。カード本体だけはWorkerに残っている同じ一覧を使える
+    const workerPayload = encodeOptimizerRequest(input, sameCards ? undefined : cards, !loaded)
     const workerInput: UnitOptimizerWorkerRequestMessage = {
       type: UnitOptimizerWorkerMessageType.Start,
-      payload: { input: workerPayload },
+      requestId,
+      payload: { input: workerPayload, module: loaded ? undefined : cardScoringModule },
     }
-    worker.postMessage(workerInput)
+    try {
+      worker.postMessage(workerInput, [workerPayload.buffer])
+    } catch (error) {
+      // モジュールを複製できない環境ではWorker自身がWASMを読み込む
+      if (!workerInput.payload.module || !(error instanceof DOMException && error.name === 'DataCloneError'))
+        throw error
+      worker.postMessage({ ...workerInput, payload: { input: workerPayload } }, [workerPayload.buffer])
+    }
     return worker
   } catch {
-    // 補助スレッドを作れない場合も、画面側で計算を続ける
-    activeWorker = null
+    // Workerの作成や入力の送信に失敗した場合は画面側で実行する
+    releaseWorker()
     runOnMainThread()
     return null
   }
@@ -230,50 +286,24 @@ export function runOptimizerAsync(options: RunOptimizerOptions): Worker | null {
  */
 export function runUnitOptimizer(options: RunUnitOptimizerOptions): Promise<UnitOptimizerRunResult> {
   return new Promise((resolve) => {
-    let settled = false
-    /**
-     * 終了結果を一度だけ確定する
-     *
-     * @param result - 確定する最適化結果
-     * @returns なし
-     */
-    const settle = (result: UnitOptimizerRunResult) => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
     const isCancelled = () => options.signal?.aborted || options.isCancelled?.() || false
-
-    if (isCancelled()) {
-      settle({
+    const onCancel = () =>
+      resolve({
         status: options.signal?.aborted ? ApplicationOperationStatus.Aborted : ApplicationOperationStatus.Cancelled,
         result: null,
       })
-      return
-    }
 
+    if (isCancelled()) return onCancel()
     runOptimizerAsync({
-      input: options.input,
+      ...options,
       isCancelled,
-      signal: options.signal,
-      onProgress: (done, total) => options.onProgress?.(done, total),
-      onBetter: (result) => options.onBetter?.(result),
+      onProgress: options.onProgress ?? (() => {}),
+      onBetter: options.onBetter ?? (() => {}),
       onDone: (result) => {
-        settle({
-          status: isCancelled()
-            ? options.signal?.aborted
-              ? ApplicationOperationStatus.Aborted
-              : ApplicationOperationStatus.Cancelled
-            : ApplicationOperationStatus.Complete,
-          result,
-        })
+        if (isCancelled()) return onCancel()
+        resolve({ status: ApplicationOperationStatus.Complete, result })
       },
-      onCancel: () => {
-        settle({
-          status: options.signal?.aborted ? ApplicationOperationStatus.Aborted : ApplicationOperationStatus.Cancelled,
-          result: null,
-        })
-      },
+      onCancel,
     })
   })
 }

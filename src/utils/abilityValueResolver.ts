@@ -1,14 +1,7 @@
-/**
- * サポートアビリティ値のマスタ解決。
- *
- * cards.json の values は空オブジェクトで出力されるため、
- * 効果段階マスタ + スロットスケジュールマスタ から復元する。
- * 例外サポートだけはサポート名ベースの例外マップで上書きする。
- */
-
+/** アビリティの凸別値を、カードの明示値、個別例外、共通の段階表の順に解決する */
 import { AbilityExceptionMap } from '../data/score/abilityException'
 import { getSchedule, getStages } from '../data/score/abilityValue'
-import type { Ability, SupportCard } from '../types/card'
+import type { AbilityDefinition, SupportCardDefinition } from '../types/card'
 import { RarityTierType, RarityType, UncapType } from '../types/enums'
 
 /** values の辞書型 */
@@ -16,31 +9,35 @@ type AbilityValues = Record<string, string>
 
 /** getRarityTier はレアリティとイベントSSRフラグからレアリティ階層を導出する */
 function getRarityTier(rarity: RarityType, isEventSource: boolean): RarityTierType {
-  if (rarity !== RarityType.SSR) return rarity as RarityTierType
+  if (rarity !== RarityType.SSR) return rarity
   return isEventSource ? RarityTierType.EventSSR : RarityTierType.SSR
 }
 
 /**
  * アビリティの凸別値を解決する。
  *
- * values が空オブジェクトの場合はマスタから復元する。
+ * 凸別値を省いたカードマスタと、空の辞書を持つユーザー定義サポートの両方を扱う
  *
  * @param card - 対象サポート
  * @param ability - 対象アビリティ
  * @param slotIndex - 0-based のスロット番号
  * @returns 凸別値辞書
  */
-export function resolveAbilityValues(card: SupportCard, ability: Ability, slotIndex: number): AbilityValues {
-  // 値が既に埋め込まれている場合はそのまま返す
-  if (Object.keys(ability.values).length > 0) {
-    return ability.values
+export function resolveAbilityValues(
+  card: SupportCardDefinition,
+  ability: AbilityDefinition,
+  slotIndex: number,
+): AbilityValues {
+  // 復元後にマスタや例外表の凸別値を書き換えない
+  if (ability.values && Object.keys(ability.values).length > 0) {
+    return { ...ability.values }
   }
 
   // サポート個別例外を先にチェック
   const slot = slotIndex + 1
   const exception = AbilityExceptionMap.get(card.name)?.get(slot)
   if (exception != null) {
-    return exception
+    return { ...exception }
   }
 
   // 効果段階 + スケジュールから凸別値を組み立てる

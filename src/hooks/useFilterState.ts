@@ -5,7 +5,7 @@
  * レアリティ、タイプ、プランなどのフィルター状態を保持し、
  * 変更があると 300ms 後にブラウザの保存領域へ自動保存する
  */
-import { useCallback, useEffect, useReducer } from 'react'
+import { useCallback, useEffect, useMemo, useReducer } from 'react'
 import * as constant from '../constant'
 import type { PersistedFilterState } from '../types/app'
 import type {
@@ -170,30 +170,30 @@ function initFilterData(): FilterData {
 export function useFilterState(): FilterState {
   const [state, dispatch] = useReducer(filterReducer, undefined, initFilterData)
 
-  // フィルターが変わったら 300ms 待ってからブラウザの保存領域に保存する
+  // コマンドと遅延保存には同じ値を使う。編成の再計算だけでは配列を作り直さない
+  const draftState = useMemo<PersistedFilterState>(
+    () => ({
+      searchTerm: state.searchTerm,
+      rarities: [...state.selectedRarities],
+      types: [...state.selectedTypes],
+      plans: [...state.selectedPlans],
+      spOnly: state.spOnly,
+      abilityKeywords: [...state.selectedAbilityKeywords],
+      eventFilters: [...state.selectedEventFilters],
+      sources: [...state.selectedSources],
+      uncaps: [...state.selectedUncaps],
+      countCustom: [...state.selectedCountCustom],
+      cardExclusionFilters: [...state.selectedCardExclusionFilters],
+      sortMode: state.sortMode,
+      sortReverse: state.sortReverse,
+    }),
+    [state],
+  )
+
   useEffect(() => {
-    // 連続操作をまとめ、最後のフィルター状態だけを保存する
-    const timer = setTimeout(() => {
-      const persisted: PersistedFilterState = {
-        // 画面内の選択項目は、保存直前に配列へ変換する
-        searchTerm: state.searchTerm,
-        rarities: [...state.selectedRarities],
-        types: [...state.selectedTypes],
-        plans: [...state.selectedPlans],
-        spOnly: state.spOnly,
-        abilityKeywords: [...state.selectedAbilityKeywords],
-        eventFilters: [...state.selectedEventFilters],
-        sources: [...state.selectedSources],
-        uncaps: [...state.selectedUncaps],
-        countCustom: [...state.selectedCountCustom],
-        cardExclusionFilters: [...state.selectedCardExclusionFilters],
-        sortMode: state.sortMode,
-        sortReverse: state.sortReverse,
-      }
-      saveFilterState(persisted)
-    }, constant.FILTER_SAVE_DEBOUNCE_MS)
+    const timer = setTimeout(() => saveFilterState(draftState), constant.FILTER_SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [state])
+  }, [draftState])
 
   // 別タブで変更された一覧条件を、リロードせずに現在の画面へ反映する
   useStorageEvent(constant.FILTER_STORAGE_KEY, () => {
@@ -272,26 +272,15 @@ export function useFilterState(): FilterState {
   const clearFilters = useCallback(() => dispatch({ type: enums.FilterActionType.ClearFilters }), [])
 
   return {
-    searchTerm: state.searchTerm,
+    ...state,
+    draftState,
     setSearchTerm,
     setFilterState,
     applyFilterState,
-    selectedRarities: state.selectedRarities,
-    selectedTypes: state.selectedTypes,
-    spOnly: state.spOnly,
     toggleSP,
-    selectedAbilityKeywords: state.selectedAbilityKeywords,
-    selectedPlans: state.selectedPlans,
-    selectedEventFilters: state.selectedEventFilters,
-    selectedSources: state.selectedSources,
-    selectedUncaps: state.selectedUncaps,
-    selectedCountCustom: state.selectedCountCustom,
     toggleCountCustom,
-    selectedCardExclusionFilters: state.selectedCardExclusionFilters,
     toggleCardExclusionFilter,
-    sortMode: state.sortMode,
     setSortMode,
-    sortReverse: state.sortReverse,
     toggleSortReverse,
     toggleRarity,
     toggleType,

@@ -1,13 +1,10 @@
-/**
- * 総当たり最適化のテスト
- * ドリンク設定変更時の局所解問題を再現し、exhaustiveOptimizeAsync で解決されることを検証する。
- */
+/** ドリンク獲得回数や属性の指定を変えたときのレンタル選択と最適編成の得点を検証する */
 import { describe, expect, it } from 'vitest'
 import { AllCards } from '../../data/index'
 import type { ScoreSettings } from '../../types/card'
 import * as enums from '../../types/enums'
 import type { UnitSimulatorSettings } from '../../types/unit'
-import { evaluateManualUnit, exhaustiveOptimizeAsync } from '../../utils/unitSimulator'
+import { runManualUnitWasm, runUnitOptimizerWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
 import { createTestCardByName } from '../fixtures/cards'
 
 const cardByName = createTestCardByName()
@@ -191,7 +188,7 @@ function getManualScore(pDrinkAcquire = 10): number {
     excludedCardNames: [],
     initialParams: { vocal: 125, dance: 169, visual: 210 },
   }
-  const result = evaluateManualUnit({
+  const result = runManualUnitWasm({
     settings,
     scoreSettings: makeUserScoreSettings(pDrinkAcquire),
     cardUncaps: fullCardUncaps,
@@ -204,7 +201,7 @@ function getManualScore(pDrinkAcquire = 10): number {
 
 describe('総当たり最適化', () => {
   it(
-    'レンタル未固定で exhaustiveOptimizeAsync がいつまでも続けばいいのに 以上のスコアを発見する',
+    'レンタル未固定で runUnitOptimizerWasm がいつまでも続けばいいのに 以上のスコアを発見する',
     { timeout: 120000 },
     async () => {
       const manualScore = getManualScore(10)
@@ -231,29 +228,20 @@ describe('総当たり最適化', () => {
         initialParams: { vocal: 125, dance: 169, visual: 210 },
       }
 
-      let progressCalls = 0
-      const result = await exhaustiveOptimizeAsync(
-        {
-          settings,
-          scoreSettings: makeUserScoreSettings(10),
-          cardUncaps: fullCardUncaps,
-          excludedCardNames: [],
-          allCards: AllCards,
-          cardByName,
-        },
-        () => {
-          progressCalls++
-        },
-        () => false,
-      )
+      const result = await runUnitOptimizerWasm({
+        settings,
+        scoreSettings: makeUserScoreSettings(10),
+        cardUncaps: fullCardUncaps,
+        excludedCardNames: [],
+        allCards: AllCards,
+        cardByName,
+      })
 
       expect(result).not.toBeNull()
       if (!result) return
 
       // 総当たりで得られたスコアが手動最適解（いつまでも続けばいいのに）以上であること
       expect(result.totalScore).toBeGreaterThanOrEqual(manualScore)
-      // 進捗コールバックが呼ばれていること
-      expect(progressCalls).toBeGreaterThan(0)
     },
   )
 
@@ -282,36 +270,19 @@ describe('総当たり最適化', () => {
         excludedCardNames: [],
         initialParams: { vocal: 125, dance: 169, visual: 210 },
         unifyRentalLock: true,
-        exhaustiveCandidateLimit: 30, // 探索範囲を狭めてテストを軽量化
       }
 
-      let progressCalls = 0
-      let lastProgressDone = 0
-      let lastProgressTotal = 0
-
-      const result = await exhaustiveOptimizeAsync(
-        {
-          settings,
-          scoreSettings: makeUserScoreSettings(12),
-          cardUncaps: fullCardUncaps,
-          excludedCardNames: [],
-          allCards: AllCards,
-          cardByName,
-        },
-        (done, total) => {
-          progressCalls++
-          lastProgressDone = done
-          lastProgressTotal = total
-        },
-        () => false,
-      )
+      const result = await runUnitOptimizerWasm({
+        settings,
+        scoreSettings: makeUserScoreSettings(12),
+        cardUncaps: fullCardUncaps,
+        excludedCardNames: [],
+        allCards: AllCards,
+        cardByName,
+      })
 
       expect(result).not.toBeNull()
       if (!result) return
-
-      // 通常ロックとレンタルロックを区別せず、双方のルートを探索したはず
-      expect(progressCalls).toBeGreaterThan(0)
-      expect(lastProgressDone).toBe(lastProgressTotal)
 
       // 結果として、「いつまでも続けばいいのに」自身が結果に含まれていること
       const names = result.members.map((m) => m.card.name)
@@ -319,7 +290,7 @@ describe('総当たり最適化', () => {
     },
   )
 
-  it('スケジュールが1タイプに極端に偏り通常枠をそのタイプで固めた際、別タイプのレンタル候補が補充保険により補われて最適編成が算出されること', async () => {
+  it('Daレッスンに偏った日程でも通常枠5枚の固定を保ち、レンタルでVoのSP条件を満たす', async () => {
     // 1. スケジュールを極端に DaLesson（Dance）のみに偏らせる
     const skewedScoreSettings: ScoreSettings = {
       ...makeUserScoreSettings(10),
@@ -345,20 +316,19 @@ describe('総当たり最適化', () => {
       },
     }
 
-    // 2. 自前でロックするカード5枚（うち Dance 4枚、Visual 1枚。これらはすべて VocalSP = 0）
+    // VoのSPを持たず、ロジックに編成できるDa4枚とVi1枚を固定する
     const lockedCards = [
-      'ぜったいに取るんだ！',
+      'お姉ちゃん直伝メニュー',
       'ふわふわでワクワク',
       'おいしい顔、いただき～！',
-      '新生活のはじまりだね',
+      '体当たりのラブコール',
       '晴れたね',
     ]
 
     const settings: UnitSimulatorSettings = {
       plan: enums.PlanType.Logic,
       allowedTypes: [enums.CardType.Vocal, enums.CardType.Dance, enums.CardType.Visual],
-      // VocalSP: 1 以上、かつ DanceSP: 2 以上を必須にする
-      // 自前ロックした5枚は VocalSP を持たないため、レンタル枠の1枚は必ず VocalSP（＝Vocalタイプ）でなければ制約（vocal: 1）が満たせない
+      // レンタル枠にはVoまたは全タイプのSPが必要
       spConstraint: { vocal: 1, dance: 2, visual: 0 },
       typeCountMin: {
         [enums.ParameterType.Vocal]: 0,
@@ -378,26 +348,23 @@ describe('総当たり最適化', () => {
       initialParams: { vocal: 150, dance: 150, visual: 150 },
     }
 
-    // 最適化を実行（元々のロジックではボーカルが1枚もレンタル候補に残らず null を返していた状況）
-    const result = await exhaustiveOptimizeAsync(
-      {
-        settings,
-        scoreSettings: skewedScoreSettings,
-        cardUncaps: fullCardUncaps,
-        excludedCardNames: [],
-        allCards: AllCards,
-        cardByName,
-      },
-      () => {},
-      () => false,
-    )
+    const result = await runUnitOptimizerWasm({
+      settings,
+      scoreSettings: skewedScoreSettings,
+      cardUncaps: fullCardUncaps,
+      excludedCardNames: [],
+      allCards: AllCards,
+      cardByName,
+    })
 
-    // タイプ別補充保険のおかげで、候補プールが空っぽにならずに最適解を算出できること
-    expect(result).not.toBeNull()
-    if (!result) return
-
-    // レンタルカードが含まれていること
-    const rentalMember = result.members.find((m) => m.isRental)
-    expect(rentalMember).toBeDefined()
+    const owned = result?.members.filter((member) => !member.isRental).map((member) => member.card.name)
+    expect(owned?.sort()).toEqual([...lockedCards].sort())
+    const rental = result?.members.find((member) => member.isRental)
+    expect(
+      rental?.card.abilities.some(
+        ({ trigger_key }) =>
+          trigger_key === enums.TriggerKeyType.VoSpLessonRate || trigger_key === enums.TriggerKeyType.SpLessonRateAll,
+      ),
+    ).toBe(true)
   })
 })

@@ -1,0 +1,60 @@
+name: Set up optimizer WASM
+description: Restore or build the release WASM for one checkout
+inputs:
+  directory:
+    description: Checkout directory relative to the workspace
+    default: '.'
+
+runs:
+  using: composite
+  steps:
+    - name: Identify release WASM
+      id: wasm
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        fingerprint=$(
+          {
+            rustc -vV
+            cargo -V
+            sha256sum scripts/buildWasm.mjs
+            for file in .cargo/config .cargo/config.toml; do
+              if [[ -f "$file" ]]; then sha256sum "$file"; fi
+            done
+            find rust/unit-optimizer-wasm -name target -prune -o -type f -print0 |
+              LC_ALL=C sort -z | xargs -0 sha256sum
+          } | sha256sum | cut -d ' ' -f 1
+        )
+        echo "key=optimizer-wasm-release-v1-$fingerprint" >> "$GITHUB_OUTPUT"
+        echo "path=tmp/wasm-cache/$fingerprint.wasm" >> "$GITHUB_OUTPUT"
+    - name: Restore release WASM
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.wasm.outputs.path }}
+        key: ${{ steps.wasm.outputs.key }}
+    - name: Set up WASM for this checkout
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        CACHE_FILE: ${{ github.workspace }}/${{ steps.wasm.outputs.path }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        wasm=rust/unit-optimizer-wasm/target/wasm32-unknown-unknown/release/unit_optimizer_wasm.wasm
+        if [[ "$CACHE_HIT" == true && -s "$CACHE_FILE" ]] &&
+          node -e 'process.exitCode = WebAssembly.validate(require("node:fs").readFileSync(process.argv[1])) ? 0 : 1' "$CACHE_FILE"; then
+          mkdir -p "$(dirname "$wasm")"
+          cp "$CACHE_FILE" "$wasm"
+        else
+          rustup target add wasm32-unknown-unknown
+          GAKU_NAVI_WASM_READY=0 node scripts/buildWasm.mjs
+          mkdir -p "$(dirname "$CACHE_FILE")"
+          cp "$wasm" "$CACHE_FILE"
+        fi
+        echo 'GAKU_NAVI_WASM_READY=1' >> "$GITHUB_ENV"
+    - name: Save release WASM for other jobs
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.wasm.outputs.path }}
+        key: ${{ steps.wasm.outputs.key }}

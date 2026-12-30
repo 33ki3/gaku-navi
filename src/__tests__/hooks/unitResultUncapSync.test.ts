@@ -1,5 +1,5 @@
 /** 実際の編成フックで凸数変更後の再評価と保存結果を検証する */
-import { act, renderHook } from '@testing-library/react'
+import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as constant from '../../constant'
 import * as data from '../../data'
@@ -11,7 +11,7 @@ import type { UncapType } from '../../types/enums'
 import * as enums from '../../types/enums'
 import { createDefaultSettings } from '../../utils/scoreSettings'
 import { loadUnitResult } from '../../utils/unitResultStorage'
-import { evaluateManualUnit } from '../../utils/unitSimulator'
+import { runManualUnitWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
 import { saveUnitSimulatorSettings } from '../../utils/unitSimulatorSettings'
 
 afterEach(() => {
@@ -22,10 +22,8 @@ afterEach(() => {
 describe('編成結果の凸数同期', () => {
   it.each([false, true])('凸数変更を反映し、レンタル指定%sの条件を維持する', (isRental) => {
     localStorage.clear()
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      callback(0)
-      return 0
-    })
+    // 描画待ちの間に古い計算が保存されることを防ぐため、フレームを進めずに検証する
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
     const card = data.AllCards.find((candidate) => candidate.name === '新たな挑戦の成功ですわ！')
     if (!card) throw new Error('凸数比較用カードがありません')
     const cards = [card]
@@ -51,25 +49,15 @@ describe('編成結果の凸数同期', () => {
       ({ cardUncaps }: { cardUncaps: Record<string, UncapType> }) => {
         const state = useUnitSimulatorSettingsState()
         const simulator = useUnitSimulator(cards, cardByName, scoreSettings, state, cardUncaps, cardCountCustom)
-        useUnitResultSync({
-          result: simulator.result,
-          selectedCards: state.settings.selectedCards,
-          rentalCardName: state.settings.rentalCardName,
-          cardCountCustom,
-          cardUncaps,
-          scoreSettings,
-          recalculateScores: simulator.recalculateScores,
-          evaluateCurrentCards: simulator.evaluateCurrentCards,
-        })
+        useUnitResultSync(simulator)
         return simulator
       },
       { initialProps },
     )
-    act(() => result.current.evaluateCurrentCards())
     const before = result.current.result
     expect(before?.members[0].uncap).toBe(isRental ? enums.UncapType.Four : enums.UncapType.Zero)
     rerender({ cardUncaps: { [card.name]: enums.UncapType.Four } })
-    const expected = evaluateManualUnit({
+    const expected = runManualUnitWasm({
       settings,
       scoreSettings,
       allCards: cards,

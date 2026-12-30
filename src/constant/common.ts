@@ -10,6 +10,9 @@ import { DifficultyType, ScenarioType, UncapType } from '../types/enums'
 /** 既定の凸数（4凸）。新しいサポートを表示するときの初期値 */
 export const DEFAULT_UNCAP = UncapType.Four
 
+/** 未所持を除く0〜4凸。比較用の一括採点と点数列をこの順序で対応付ける */
+export const OWNED_UNCAPS = Object.values(UncapType).filter((level) => level !== UncapType.NotOwned)
+
 /** サポートごとの凸数を保存するキー。サポート名と凸数の対応表をJSONで保存する */
 export const UNCAP_STORAGE_KEY = 'gaku-navi-card-uncaps'
 /** 点数設定の常時表示フラグの保存キー。サイドパネルをピン留めするかどうか */
@@ -62,6 +65,10 @@ export const SET_ALL_FILTERS = 'set_all_filters' as const
 export const FILTER_SAVE_DEBOUNCE_MS = 300
 /** 保存後に画面の表示が新しい値へ追いつくのを待つ既定の上限 */
 export const STATE_SYNC_TIMEOUT_MS = 500
+/** 最適編成の入力変更が落ち着いてから事前計算を始めるまでの待機時間（ms） */
+export const OPTIMIZER_PRECOMPUTE_DELAY_MS = 350
+/** 連続する条件変更に備えてパネル内のWorkerを待機させる上限（ms） */
+export const OPTIMIZER_WORKER_IDLE_MS = 30_000
 
 /** PCレイアウトへ切り替わるメディアクエリ */
 export const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
@@ -119,28 +126,12 @@ export const X_URL = import.meta.env.VITE_X_URL
 /** パーセント→倍率変換の除数。100% → 1.0 に変換するときに使う */
 export const PERCENT_DIVISOR = 100
 
-/** 最適編成の編成枚数 */
+/** 1編成のサポート枚数。SP条件やタイプ別枚数の上限にも使う */
 export const UNIT_SIZE = 6
 /** アビリティスロット数 */
 export const SLOT_COUNT = 6
 /** 点数設定・カード別回数調整で許可する1アクションあたりの最大回数 */
 export const ACTION_COUNT_MAX = 999
-/** 1編成で指定できるSP条件の合計上限 */
-export const SP_TOTAL_MAX = 6
-/** 総当たり最適化の候補枚数の既定値 */
-export const EXHAUSTIVE_CANDIDATE_LIMIT = 30
-/** 候補上限内で最低限確保するVo・Da・Vi各タイプの候補枚数 */
-export const CANDIDATE_TYPE_MINIMUM = 5
-/** 総当たり進捗の目標更新回数（画面更新頻度の目安） */
-export const EXHAUSTIVE_PROGRESS_TARGET_UPDATES = 200
-/** 総当たり進捗バッチサイズの下限（小規模探索でも中間進捗を通知する） */
-export const EXHAUSTIVE_PROGRESS_MIN_BATCH_SIZE = 1
-/** 総当たり進捗バッチサイズの上限（更新遅延防止） */
-export const EXHAUSTIVE_PROGRESS_MAX_BATCH_SIZE = 20000
-/** SP条件の組み合わせ数を計算するときに保持する状態の上限 */
-export const SP_TYPE_STATES_CACHE_MAX = 300
-/** SP条件とタイプ条件の組み合わせ数を計算するときに保持する結果の上限 */
-export const SP_TYPE_COUNT_CACHE_MAX = 500
 
 /** タイプ別編成枚数の既定最小値 */
 export const TYPE_COUNT_MIN_DEFAULT = 0
@@ -159,10 +150,6 @@ export const PARAMETER_BONUS_PERCENT_MAX = 200
 export const PARAMETER_BONUS_PERCENT_STEP = 0.1
 /** 最適編成のパラメータ上限入力で許可する最小値 */
 export const PARAM_CAP_MIN = 0
-/** 最適編成の候補枚数入力で許可する最小値 */
-export const CANDIDATE_LIMIT_MIN = 10
-/** 最適編成の候補枚数入力で許可する最大値 */
-export const CANDIDATE_LIMIT_MAX = 100
 
 /** プロデュース1回あたりの基準EXP */
 export const PRODUCTION_RUN_BASE_EXP = 50

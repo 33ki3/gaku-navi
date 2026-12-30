@@ -16,7 +16,8 @@ import * as enums from '../../types/enums'
 import type { UnitMember, UnitResult } from '../../types/unit'
 
 // 計算負荷を避け、ロック設定の結果だけを確認できるよう最適化処理を差し替える
-vi.mock('../../application/unitOptimizerRunner', () => ({
+vi.mock(import('../../application/unitOptimizerRunner'), async (original) => ({
+  ...(await original()),
   runOptimizerAsync: vi.fn(),
 }))
 
@@ -255,6 +256,12 @@ describe('useUnitSimulator - applyOptimizedResult ロック入れ替え機能', 
     // 固定一覧のカードは、結果でレンタルに採用されても固定を保持する
     expect(saved.rentalCardName).toBe('CardB')
     expect(saved.lockedCards).toEqual(['CardB', 'CardA']) // 通常・レンタル双方の固定を共通一覧で保持する
+    // 同じ結果の再表示では設定を再保存せず、必要な結果の復元は行う
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    localStorage.removeItem(constant.UNIT_RESULT_STORAGE_KEY)
+    await act(async () => result.current.optimizeRemaining())
+    expect(writes.mock.calls.map(([key]) => key)).toEqual([constant.UNIT_RESULT_STORAGE_KEY])
+    expect(localStorage.getItem(constant.UNIT_RESULT_STORAGE_KEY)).not.toBeNull()
   })
 
   /**

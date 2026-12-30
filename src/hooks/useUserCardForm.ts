@@ -221,21 +221,13 @@ export function useUserCardForm(editingCard?: SupportCard, existingNames?: Set<s
         (row): row is AbilityFormRow & { nameKey: enums.AbilityNameKeyType } =>
           row.nameKey !== enums.AbilityFormValueType.None,
       )
-      .map((row) => {
-        const derived = deriveAbilityConfig(row.nameKey, row.parameterType)
-        return {
-          [enums.SupportCardFieldKeyType.NameKey]: row.nameKey,
-          [enums.SupportCardFieldKeyType.TriggerKey]: derived.triggerKey,
-          [enums.SupportCardFieldKeyType.Values]: {},
-          ...(row.parameterType && { [enums.SupportCardFieldKeyType.ParameterType]: row.parameterType }),
-          ...(row.maxCount && { [enums.SupportCardFieldKeyType.MaxCount]: Number(row.maxCount) }),
-          ...(derived.isPercentage && { [enums.AbilityDerivedFlagType.IsPercentage]: true }),
-          ...(derived.isParameterBonus && { [enums.AbilityDerivedFlagType.IsParameterBonus]: true }),
-          ...(derived.isInitialStat && { [enums.AbilityDerivedFlagType.IsInitialStat]: true }),
-          ...(derived.isEventBoost && { [enums.AbilityDerivedFlagType.IsEventBoost]: true }),
-          ...(derived.skipCalculation && { [enums.AbilityDerivedFlagType.SkipCalculation]: true }),
-        }
-      })
+      .map((row) => ({
+        [enums.SupportCardFieldKeyType.NameKey]: row.nameKey,
+        ...deriveAbilityConfig(row.nameKey, row.parameterType),
+        [enums.SupportCardFieldKeyType.Values]: {},
+        ...(row.parameterType && { [enums.SupportCardFieldKeyType.ParameterType]: row.parameterType }),
+        ...(row.maxCount && { [enums.SupportCardFieldKeyType.MaxCount]: Number(row.maxCount) }),
+      }))
 
     // イベント入力をサポートカードのイベントへ変換する
     // パラメータ上昇値はレアリティから自動で決める

@@ -105,7 +105,7 @@ function isFormAbility(
 
   // 能力名から自動導出される発動条件が、入力に書かれた値と一致するか確認する
   const expectedConfig = deriveAbilityConfig(ability.name_key, card.parameter_type)
-  if (ability.trigger_key !== expectedConfig.triggerKey) return false
+  if (ability.trigger_key !== expectedConfig.trigger_key) return false
   // フォームは固定枠以外の選択時にカードの得意パラメータを保持する
   if (slotIndex === 2 || slotIndex === 5) {
     // 固定枠の能力は、フォームでカードの得意パラメータを入力しない形式に合わせる
@@ -124,15 +124,10 @@ function isFormAbility(
   )
     return false
 
-  const derivedFlags = [
-    [enums.AbilityDerivedFlagType.IsPercentage, expectedConfig.isPercentage === true],
-    [enums.AbilityDerivedFlagType.IsEventBoost, expectedConfig.isEventBoost === true],
-    [enums.AbilityDerivedFlagType.IsParameterBonus, expectedConfig.isParameterBonus === true],
-    [enums.AbilityDerivedFlagType.IsInitialStat, expectedConfig.isInitialStat === true],
-    [enums.AbilityDerivedFlagType.SkipCalculation, expectedConfig.skipCalculation === true],
-  ] as const satisfies ReadonlyArray<readonly [enums.AbilityDerivedFlagType, boolean]>
-  // is_percentageなどの項目はフォーム入力ではなく能力名から自動で決まるため、手入力された矛盾する値を拒否する
-  return derivedFlags.every(([key, expected]) => (expected ? ability[key] === true : !hasOwnKey(ability, key)))
+  // フォームでは該当するフラグだけを出力する。不要な項目をfalseで補った入力も受け付けない
+  return Object.values(enums.AbilityDerivedFlagType).every((key) =>
+    expectedConfig[key] === true ? ability[key] === true : !hasOwnKey(ability, key),
+  )
 }
 
 /**

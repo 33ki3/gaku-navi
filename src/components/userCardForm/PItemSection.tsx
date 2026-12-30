@@ -9,6 +9,7 @@ import * as constant from '../../constant'
 import * as data from '../../data'
 import type { FormValidation } from '../../hooks/useUserCardForm'
 import * as enums from '../../types/enums'
+import { isActionId } from '../../utils/domainValueValidation'
 import type { PItemEffectRow, UserCardFormState } from '../../utils/userCardForm'
 import { isEnumValue } from '../../utils/valueValidation'
 
@@ -152,7 +153,7 @@ export default function PItemSection({ form, updateField, validation }: PItemSec
                         value={effect.action}
                         onChange={(e) => {
                           const action = e.target.value
-                          if (isEnumValue(action, enums.ActionIdType)) updateEffect(i, { ...effect, action })
+                          if (isActionId(action)) updateEffect(i, { ...effect, action })
                         }}
                         className={`${constant.USER_FORM_SELECT} pr-6`}
                       >

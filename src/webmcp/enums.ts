@@ -3,6 +3,8 @@ import { ApplicationOperationStatus, DomainIssueCode } from '../types/applicatio
 
 /** WebMCPの入力JSON Schemaで使用するproperty名 */
 export const WebMcpSchemaField = {
+  /** 応答に内訳や変更前後の設定を含める */
+  IncludeDetails: 'includeDetails',
   /** アビリティキーワードによる絞り込み */
   AbilityKeywords: 'abilityKeywords',
   /** アクションIDごとの点数計算回数 */
@@ -49,8 +51,6 @@ export const WebMcpSchemaField = {
   ExcludeContestSkillCards: 'excludeContestSkillCards',
   /** 最適編成から除外するカード名 */
   ExcludedCardNames: 'excludedCardNames',
-  /** 探索候補数の上限 */
-  ExhaustiveCandidateLimit: 'exhaustiveCandidateLimit',
   /** イベント効果による絞り込み */
   EventFilters: 'eventFilters',
   /** HIF試験のパラメータ配分 */

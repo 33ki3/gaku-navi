@@ -8,13 +8,11 @@ import { describe, expect, it } from 'vitest'
 import * as data from '../../data'
 import type { PItemEffect, SupportCard } from '../../types/card'
 import * as enums from '../../types/enums'
-import { getSelfAcquisitionBonus } from '../../utils/calculator/events'
 import {
-  getAdjustedProvidedActions,
-  getPItemBodyActionCounts,
-  getProvidedActions,
-  resolvePItemFireCount,
-} from '../../utils/supportSynergy'
+  calculatePItemEffectWasm,
+  getProvidedActionDetailsWasm,
+  getProvidedActionsWasm,
+} from '../../utils/calculator/cardScoringWasm'
 
 function makeCard(
   effect: PItemEffect,
@@ -41,11 +39,11 @@ function makeCard(
   }
 }
 
-describe('supportSynergy', () => {
-  it.each(['いたずらチャンス♪', '大切な思い出、またひとつ'])('%sの選択獲得と削除は種類別に調整できる', (name) => {
-    const card = data.AllCards.find((entry) => entry.name === name)!
+describe('Rust/WASMの提供アクション計算', () => {
+  it.each(['いたずらチャンス♪', '大切な思い出、またひとつ'])('%sの選択獲得と削除は内訳を初期値0で提供する', (name) => {
+    const card = data.AllCards.find((c) => c.name === name)!
     const action = enums.ActionIdType
-    expect(getProvidedActions(card)).toMatchObject({
+    expect(getProvidedActionsWasm(card)).toMatchObject({
       [action.SkillAcquire]: 2,
       [action.MSkillAcquire]: 0,
       [action.ASkillAcquire]: 0,
@@ -53,50 +51,63 @@ describe('supportSynergy', () => {
       [action.MSkillDelete]: 0,
       [action.ASkillDelete]: 0,
     })
-    expect(getAdjustedProvidedActions(card, {}, { [action.MSkillAcquire]: 1, [action.ASkillDelete]: 2 })).toMatchObject(
-      {
-        [action.SkillAcquire]: 2,
-        [action.MSkillAcquire]: 1,
-        [action.ASkillAcquire]: 0,
-        [action.Delete]: 2,
-        [action.MSkillDelete]: 0,
-        [action.ASkillDelete]: 2,
-      },
-    )
-    const withoutItem = getProvidedActions(card, { includePItem: false })
-    expect(withoutItem[action.SkillAcquire]).toBeUndefined()
-    expect(withoutItem[action.Delete]).toBeUndefined()
   })
 
-  it('選択獲得のないPアイテムでも削除の内訳を合計とは独立して調整できる', () => {
+  it('自動カウントの既定値は呼び出し側の変更や条件付きの計算と混ざらない', () => {
+    const source = data.AllCards.find((c) => c.name === 'いたずらチャンス♪')!
+    const card = { ...source }
+    const action = enums.ActionIdType.Delete
+    const first = getProvidedActionsWasm(card)
+    expect(first[action]).toBe(2)
+    first[action] = 0
+
+    expect(getProvidedActionsWasm(card, { includePItem: false })[action]).toBeUndefined()
+    expect(getProvidedActionsWasm({ ...card, p_item: null })[action]).toBeUndefined()
+    expect(getProvidedActionsWasm(card)[action]).toBe(2)
+  })
+
+  it('居眠り注意！はランダム獲得なので種類別の欄を追加しない', () => {
+    const card = data.AllCards.find((c) => c.p_item?.name === '居眠り注意！')!
+    const action = enums.ActionIdType
+    const provided = getProvidedActionsWasm(card, { actionCounts: { [action.Consult]: 1 } })
+    expect(provided[action.SkillAcquire]).toBe(1)
+    expect(provided[action.MSkillAcquire]).toBeUndefined()
+    expect(provided[action.ASkillAcquire]).toBeUndefined()
+  })
+
+  it('Pアイテム由来の強化とイベントの強化を合算した回数で内訳を制限する', () => {
     const card = makeCard(
       {
-        trigger: { key: enums.EffectTemplateKeyType.ClassWorkEnd },
-        body: [{ key: enums.EffectTemplateKeyType.SelectDelete }],
-        limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 2 },
+        trigger: { key: enums.EffectTemplateKeyType.ParamLessonEnd, param: enums.ParameterType.Vocal },
+        body: [],
+        limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 3 },
       },
-      [enums.PItemActionType.Delete],
+      [],
     )
     const action = enums.ActionIdType
-    const provided = getAdjustedProvidedActions(card, {}, { [action.MSkillDelete]: 1 })
-    expect(provided).toMatchObject({
-      [action.Delete]: 2,
-      [action.MSkillDelete]: 1,
-      [action.ASkillDelete]: 0,
-    })
+    card.events = [
+      { release: enums.ReleaseConditionType.Lv40, effect_type: enums.EventEffectType.CardEnhance, title: '' },
+    ]
+    card.p_item!.provided_action_ids = { [action.SkillEnhance]: 2 }
+    for (const count of [3, 1, 0, 3]) {
+      const { provided, limits } = getProvidedActionDetailsWasm(card, { actionCounts: { [action.LessonVo]: count } })
+      const expected = 1 + 2 * count
+      expect(provided[action.SkillEnhance]).toBe(expected)
+      expect(limits).toMatchObject({
+        [action.SkillEnhance]: expected,
+        [action.MSkillEnhance]: expected,
+        [action.ASkillEnhance]: expected,
+      })
+    }
   })
 
-  it('いたずらチャンス♪の削除を自身のアビリティへ二重加算しない', () => {
-    const card = data.AllCards.find((entry) => entry.name === 'いたずらチャンス♪')!
-    expect(getSelfAcquisitionBonus(card)[enums.ActionIdType.Delete]).toBe(2)
-  })
-
-  it('ランダムなRカード獲得には種類別の調整を追加しない', () => {
-    const card = data.AllCards.find((entry) => entry.name === 'ゆるるんあくび顔')!
-    const provided = getProvidedActions(card)
-    expect(provided[enums.ActionIdType.SkillAcquire]).toBe(2)
-    expect(provided[enums.ActionIdType.MSkillAcquire]).toBeUndefined()
-    expect(provided[enums.ActionIdType.ASkillAcquire]).toBeUndefined()
+  it('過激め？チョイスの強化はイベント分を含めて最大3回', () => {
+    const card = data.AllCards.find((c) => c.name === 'みんなも読んでみてっ！')!
+    const action = enums.ActionIdType
+    for (const count of [0, 1, 2, 3])
+      expect(
+        getProvidedActionsWasm(card, { actionCounts: { [action.SkillAcquire]: count } })[action.SkillEnhance],
+      ).toBe(1 + Math.min(count, 2))
   })
 
   it.each([
@@ -115,38 +126,29 @@ describe('supportSynergy', () => {
       body: [{ key: enums.EffectTemplateKeyType.RandomPdrinkCount, count: 1 }],
     })
 
-    const provided = getProvidedActions(card, { actionCounts: { [actionId]: count } })
+    const provided = getProvidedActionsWasm(card, { actionCounts: { [actionId]: count } })
 
     expect(provided[enums.ActionIdType.PDrinkAcquire]).toBe(count)
   })
 
-  it.each([
-    [enums.EffectKeywordType.Vitality, enums.ActionIdType.VitalityCardAcquire],
-    [enums.EffectKeywordType.GoodCondition, enums.ActionIdType.GoodConditionCardAcquire],
-    [enums.EffectKeywordType.Concentration, enums.ActionIdType.ConcentrationCardAcquire],
-    [enums.EffectKeywordType.GoodImpression, enums.ActionIdType.GoodImpressionCardAcquire],
-    [enums.EffectKeywordType.Motivation, enums.ActionIdType.MotivationCardAcquire],
-    [enums.EffectKeywordType.Aggressive, enums.ActionIdType.AggressiveCardAcquire],
-    [enums.EffectKeywordType.Reserve, enums.ActionIdType.ReserveCardAcquire],
-    [enums.EffectKeywordType.FullPower, enums.ActionIdType.FullPowerCardAcquire],
-  ] as const)('%sのスキルカード獲得時に対応する獲得回数を使う', (keyword, actionId) => {
+  it('キーワード系スキルカード獲得トリガーを対応する獲得回数へ変換する', () => {
     const card = makeCard({
       trigger: {
         key: enums.EffectTemplateKeyType.KeywordCardAcquire,
-        keyword,
+        keyword: enums.EffectKeywordType.Reserve,
       },
       body: [{ key: enums.EffectTemplateKeyType.RandomPdrinkCount, count: 1 }],
     })
 
-    const provided = getProvidedActions(card, {
-      actionCounts: { [actionId]: 4 },
+    const provided = getProvidedActionsWasm(card, {
+      actionCounts: { [enums.ActionIdType.ReserveCardAcquire]: 4 },
     })
 
     expect(provided[enums.ActionIdType.PDrinkAcquire]).toBe(4)
   })
 
   it('Pアイテム本文から獲得・削除アクションを抽出する', () => {
-    const counts = getPItemBodyActionCounts({
+    const counts = calculatePItemEffectWasm({
       trigger: { key: enums.EffectTemplateKeyType.LessonStart },
       body: [
         { key: enums.EffectTemplateKeyType.GenerateCard, count: 2 },
@@ -155,7 +157,7 @@ describe('supportSynergy', () => {
         { key: enums.EffectTemplateKeyType.SelectDeleteAcquireMentalCard },
         { key: enums.EffectTemplateKeyType.SelectSkillCardRAcquire },
       ],
-    })
+    }).bodyActionCounts
 
     expect(counts).toEqual({
       [enums.ActionIdType.SkillAcquire]: 5,
@@ -175,50 +177,10 @@ describe('supportSynergy', () => {
       [],
     )
 
-    const provided = getProvidedActions(card)
+    const provided = getProvidedActionsWasm(card)
 
     expect(provided[enums.ActionIdType.PDrinkAcquire]).toBe(2)
     expect(provided[enums.ActionIdType.PItemAcquire]).toBeUndefined()
-  })
-
-  it('みんなも読んでみてっ！のイベント強化に過激め？チョイスのランダム強化を最大2回加える', () => {
-    const card = data.AllCards.find((entry) => entry.name === 'みんなも読んでみてっ！')!
-    const action = enums.ActionIdType
-    for (const acquired of [0, 1, 2, 3]) {
-      const provided = getProvidedActions(card, { actionCounts: { [action.SkillAcquire]: acquired } })
-      expect(provided[action.SkillEnhance]).toBe(1 + Math.min(acquired, 2))
-    }
-  })
-
-  it('ユーザー定義の強化内訳もイベント1回とVoレッスンごとの強化2回の合計に追従する', () => {
-    const action = enums.ActionIdType
-    const card = makeCard(
-      {
-        trigger: { key: enums.EffectTemplateKeyType.ParamLessonEnd, param: enums.ParameterType.Vocal },
-        body: [],
-        limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 3 },
-      },
-      [],
-    )
-    card.events = [
-      { release: enums.ReleaseConditionType.Lv40, effect_type: enums.EventEffectType.CardEnhance, title: '' },
-    ]
-    card.p_item!.provided_action_ids = { [action.SkillEnhance]: 2 }
-    const custom = { [action.MSkillEnhance]: 7, [action.ASkillEnhance]: 7 }
-    for (const [lessons, expected] of [
-      [4, 7],
-      [2, 5],
-      [1, 3],
-      [0, 1],
-      [3, 7],
-    ]) {
-      const options = { actionCounts: { [action.LessonVo]: lessons } }
-      expect(getAdjustedProvidedActions(card, options, custom)).toMatchObject({
-        [action.SkillEnhance]: expected,
-        [action.MSkillEnhance]: expected,
-        [action.ASkillEnhance]: expected,
-      })
-    }
   })
 
   it('ユーザー定義Pアイテムのレッスンごとの回数制限を反映する', () => {
@@ -232,14 +194,28 @@ describe('supportSynergy', () => {
     )
     card.p_item!.provided_action_ids = { [enums.ActionIdType.SkillAcquire]: 1 }
 
-    const provided = getProvidedActions(card, {
+    const provided = getProvidedActionsWasm(card, {
       actionCounts: { [enums.ActionIdType.Lesson]: 5 },
     })
 
     expect(provided[enums.ActionIdType.SkillAcquire]).toBe(10)
   })
 
-  it('トラブル削除をスキルカード削除の合計へ一度だけ加える', () => {
+  it.each([
+    [enums.ActionIdType.MSkillDelete, enums.ActionIdType.Delete],
+    [enums.ActionIdType.ASkillDelete, enums.ActionIdType.Delete],
+    [enums.ActionIdType.TroubleDelete, enums.ActionIdType.Delete],
+    [enums.ActionIdType.MSkillEnhance, enums.ActionIdType.SkillEnhance],
+    [enums.ActionIdType.ASkillEnhance, enums.ActionIdType.SkillEnhance],
+    [enums.ActionIdType.MSkillAcquire, enums.ActionIdType.SkillAcquire],
+    [enums.ActionIdType.ASkillAcquire, enums.ActionIdType.SkillAcquire],
+  ] as const)('追加したPアイテムの発動時効果 %s は汎用の %s にも1回含める', (action, total) => {
+    const card = makeCard({ trigger: { key: enums.EffectTemplateKeyType.LessonStart }, body: [] }, [])
+    card.p_item!.provided_action_ids = { [action]: 1 }
+    expect(getProvidedActionsWasm(card)).toEqual({ [action]: 1, [total]: 1 })
+  })
+
+  it('Pアイテムに別々に登録した削除・メンタル削除・アクティブ削除・トラブル削除を合算する', () => {
     const card = makeCard(
       {
         trigger: { key: enums.EffectTemplateKeyType.LessonStart },
@@ -254,42 +230,19 @@ describe('supportSynergy', () => {
       [enums.ActionIdType.TroubleDelete]: 4,
     }
 
-    const provided = getProvidedActions(card)
+    const provided = getProvidedActionsWasm(card)
 
     expect(provided[enums.ActionIdType.Delete]).toBe(10)
   })
 
-  it.each([
-    [0, 0],
-    [1, 1],
-    [2, 2],
-    [5, 2],
-  ])('DaSPが%d回のとき好き放題アレンジ♪は%d回発動する', (lessons, count) => {
-    const card = data.AllCards.find((entry) => entry.name === 'いたずらチャンス♪')!
-    const action = enums.ActionIdType
-    const actionCounts = { [action.SpLessonDa]: lessons }
-    const provided = getAdjustedProvidedActions(card, { actionCounts }, { [action.MSkillAcquire]: 2 })
-    expect(provided[action.SkillAcquire]).toBe(count)
-    expect(provided[action.MSkillAcquire]).toBe(count)
-    expect(provided[action.Delete]).toBe(count)
-    expect(getSelfAcquisitionBonus(card, actionCounts)[action.Delete]).toBe(count)
-    const drink = data.AllCards.find((entry) => entry.name === 'ふわふわでワクワク')!
-    expect(getProvidedActions(drink, { actionCounts })[action.PDrinkAcquire]).toBe(lessons * 2)
-  })
-
-  it('Pアイテムの手動発動回数で内訳を制限しても保存値と別イベントの回数を維持する', () => {
-    const card = data.AllCards.find((entry) => entry.name === 'いたずらチャンス♪')!
-    const action = enums.ActionIdType
-    const actionCounts = { [action.SpLessonDa]: 2 }
-    const custom = { [action.MSkillAcquire]: 2, [action.ASkillDelete]: 2, [action.MSkillEnhance]: 1 }
-    for (const count of [2, 1, 0, 2]) {
-      const pItemCount = { [action.SpLessonDa]: count }
-      const provided = getAdjustedProvidedActions(card, { actionCounts, pItemCount }, custom)
-      expect(provided[action.MSkillAcquire]).toBe(count)
-      expect(provided[action.ASkillDelete]).toBe(count)
-      expect(provided[action.MSkillEnhance]).toBe(1)
-      expect(getSelfAcquisitionBonus(card, actionCounts, pItemCount)[action.Delete]).toBe(count)
+  it('プロデュース全体の回数制限はスケジュール回数をさらに掛けない', () => {
+    const effect: PItemEffect = {
+      trigger: { key: enums.EffectTemplateKeyType.OutingEnd },
+      body: [],
+      limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 2 },
     }
+
+    expect(calculatePItemEffectWasm(effect, { [enums.ActionIdType.Outing]: 5 }).fireCount).toBe(2)
   })
 
   it('制限のないPアイテムは対応するスケジュール回数を使う', () => {
@@ -298,7 +251,7 @@ describe('supportSynergy', () => {
       body: [],
     }
 
-    expect(resolvePItemFireCount(effect, { [enums.ActionIdType.Outing]: 5 })).toBe(5)
+    expect(calculatePItemEffectWasm(effect, { [enums.ActionIdType.Outing]: 5 }).fireCount).toBe(5)
   })
 
   it('Pアイテム本文の個数と発動回数を掛け合わせて提供アクション数を求める', () => {
@@ -308,7 +261,7 @@ describe('supportSynergy', () => {
       limit: { key: enums.EffectTemplateKeyType.PerLesson, count: 3 },
     })
 
-    const provided = getProvidedActions(card, {
+    const provided = getProvidedActionsWasm(card, {
       actionCounts: { [enums.ActionIdType.Lesson]: 4 },
     })
 

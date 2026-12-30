@@ -37,4 +37,10 @@ export function initializeI18n(ja: Record<string, unknown>): Promise<void> {
     .then(() => undefined)
 }
 
+/** キーワード照合用に数値などが未確定のテンプレートを取得する */
+export function getLabelTemplate(key: TranslationKey): string {
+  const label: unknown = i18n.getResource(DEFAULT_LANG, DEFAULT_NS, key)
+  return typeof label === 'string' ? label : ''
+}
+
 export default i18n

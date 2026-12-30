@@ -920,6 +920,19 @@ describe('importUserDataText', () => {
     expect(JSON.parse(localStorage.getItem(constant.SCORE_SETTINGS_STORAGE_KEY) ?? 'null').useCustomMode).toBe(true)
   })
 
+  it('最適編成のインポートでは未知の項目を除き、未指定の項目だけを補完する', () => {
+    const settings = { lockedCards: ['固定'], paramCapOverride: 0, ignoreCardExclusions: true }
+    const result = importUserDataText(
+      makeImportData({ [constant.UNIT_SIMULATOR_STORAGE_KEY]: { ...settings, unknownOption: 'test' } }),
+    )
+
+    expect(result.success).toBe(true)
+    expect(JSON.parse(localStorage.getItem(constant.UNIT_SIMULATOR_STORAGE_KEY) ?? 'null')).toEqual({
+      ...constant.DEFAULT_UNIT_SIMULATOR_SETTINGS,
+      ...settings,
+    })
+  })
+
   it('選択したカテゴリだけを既定値補完し、未選択カテゴリは変更しない', () => {
     const existingPreferences = { showMobileBottomNav: true, keepMobileBottomNavFixed: true }
     localStorage.setItem(constant.APP_PREFERENCES_STORAGE_KEY, JSON.stringify(existingPreferences))

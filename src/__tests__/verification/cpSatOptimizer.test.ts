@@ -1,8 +1,4 @@
-/**
- * 小さなテスト用編成でTypeScriptの最適化結果をCP-SATへ渡して照合する
- *
- * 通常のVitest全体ではスキップし、専用コマンドからだけPythonを起動する
- */
+/** 専用テストの実行時だけPythonを起動し、小規模な編成でRustの探索結果をCP-SATと照合する */
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -16,8 +12,9 @@ import type { UnitResult, UnitSimulatorSettings } from '../../types/unit'
 import type { OptimizeInput } from '../../types/unitOptimizer'
 import { createCardScoreCalculationContext } from '../../utils/calculator/calculateCardScores'
 import { createDefaultSettings } from '../../utils/scoreSettings'
-import { createRentalPool, prepareCandidates } from '../../utils/unitOptimizer/candidatePreparation'
-import { evaluateManualUnit, exhaustiveOptimizeAsync } from '../../utils/unitSimulator'
+import { runManualUnitWasm, runUnitOptimizerWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
+import { prepareCpSatCandidates } from './cpSatCandidates'
+import { CpSatStatus } from './enums'
 
 const describeCpSat = process.env.RUN_CP_SAT_VERIFICATION === '1' ? describe : describe.skip
 const verifierPath = resolve(process.cwd(), 'verification/cp_sat/verify_optimizer.py')
@@ -26,7 +23,6 @@ const localPython = resolve(
   process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python',
 )
 const python = process.env.PYTHON_BIN ?? (existsSync(localPython) ? localPython : 'python3')
-const actionIds = Object.values(enums.ActionIdType)
 
 /** スキルカード獲得イベントでアクションを1回提供するテスト用スキルカード */
 const testSkillCard = {
@@ -178,7 +174,6 @@ function makeInput(): OptimizeInput {
     paramCapOverride: 10_000,
     excludeContestSkillCards: false,
     excludeContestPItems: false,
-    exhaustiveCandidateLimit: 20,
   }
   const scoreSettings: ScoreSettings = {
     ...createDefaultSettings(enums.ScenarioType.Custom),
@@ -213,43 +208,50 @@ function makeInput(): OptimizeInput {
   }
 }
 
-/** 事前計算済みカード情報をスコア式用のJSONへ変換する */
-function toModelCard(candidate: ReturnType<typeof prepareCandidates>[number], isRental: boolean) {
-  const providedActions = Object.fromEntries(
-    candidate.providedActionEntries.map(({ actionIdx, count }) => [actionIds[actionIdx], count]),
+it('CP-SATの入力に全候補を含め、未所持・固定・指定除外を枠ごとに反映する', () => {
+  const input = makeInput()
+  const cards = Array.from({ length: 90 }, (_, index) =>
+    makeCard(`Vo${index}`, enums.CardType.Vocal, enums.ParameterType.Vocal, { baseScore: index + 1 }),
   )
-  const synergyAbilities = candidate.synergyAbilities.map((ability) => ({
-    actionId: actionIds[ability.actionIdx],
-    parsedValue: ability.parsedValue,
-    maxCount: ability.maxCount ?? null,
-    usedCount: ability.usedCount,
-  }))
-  return {
-    id: candidate.card.name,
-    name: candidate.card.name,
-    type: candidate.card.type,
-    parameterType: candidate.card.parameter_type,
-    spCategory: candidate.spCategory,
-    isRental,
-    baseScoreWithoutParamBonus: candidate.baseScoreWithoutParamBonus,
-    paramBonusPercent: candidate.paramBonusPercent,
-    providedActions,
-    synergyAbilities,
-  }
-}
+  input.allCards = cards
+  input.cardByName = new Map(cards.map((card) => [card.name, card]))
+  input.scoreSettings.useFixedUncap = false
+  input.settings.lockedCards = ['Vo1']
+  input.settings.rentalCardName = null
+  input.cardUncaps = { Vo2: enums.UncapType.NotOwned }
+  input.excludedCardNames = ['Vo3']
 
-/** TS Optimizerの結果と、条件内で選べるカード全体をVerifier入力へまとめる */
+  const { normalCandidates, rentalCandidates } = prepareCpSatCandidates(
+    input,
+    createCardScoreCalculationContext(input.scoreSettings),
+  )
+  const names = cards.map(({ name }) => name)
+  expect(normalCandidates.map(({ name }) => name)).toEqual(names.filter((name) => name !== 'Vo2' && name !== 'Vo3'))
+  expect(rentalCandidates.map(({ name }) => name)).toEqual(names.filter((name) => name !== 'Vo1' && name !== 'Vo3'))
+})
+
+it('CP-SATに個別調整済みの提供回数と能力ごとの発動上限を渡す', () => {
+  const input = makeInput()
+  input.cardCountCustom = { 'dance-provider': { selfTrigger: { [enums.ActionIdType.SkillAcquire]: 3 } } }
+  const { normalCandidates } = prepareCpSatCandidates(input, createCardScoreCalculationContext(input.scoreSettings))
+  const provider = normalCandidates.find(({ name }) => name === 'dance-provider')
+  const receiver = normalCandidates.find(({ name }) => name === 'visual-receiver')
+  expect(provider?.providedActions[enums.ActionIdType.SkillAcquire]).toBe(3)
+  expect(receiver?.synergyAbilities).toContainEqual(
+    expect.objectContaining({ actionId: enums.ActionIdType.SkillAcquire, parsedValue: 40.75, maxCount: 1 }),
+  )
+})
+
+/** Rust/WASMの結果と、条件内で選べるカード全体をVerifier入力へまとめる */
 function makePayload(input: OptimizeInput, result: UnitResult, candidate?: { cardIds: string[]; score: number }) {
   const schedule = createCardScoreCalculationContext(input.scoreSettings)
-  const normalCandidates = prepareCandidates(input, schedule)
-  const rentalCandidates = createRentalPool(input, schedule, new Set(), 20, normalCandidates)
+  const { normalCandidates, rentalCandidates } = prepareCpSatCandidates(input, schedule)
   const rentalName = input.settings.rentalCardName
-  const rentalCandidate = rentalCandidates.find((card) => card.card.name === rentalName)
+  const rentalCandidate = rentalCandidates.find((card) => card.name === rentalName)
   if (!rentalCandidate) throw new Error('Fixed rental candidate was not prepared')
-
   const cards = [
-    ...normalCandidates.filter((card) => card.card.name !== rentalName).map((card) => toModelCard(card, false)),
-    toModelCard(rentalCandidate, true),
+    ...normalCandidates.map((card) => ({ ...card, id: card.name, isRental: false })),
+    { ...rentalCandidate, id: rentalCandidate.name, isRental: true },
   ]
   const candidateData = candidate ?? {
     cardIds: result.members.map((member) => member.card.name),
@@ -525,7 +527,7 @@ function findIndependentVerifierOptimum(payload: IndependentVerifierPayload): {
 
 /** 手動編成評価で指定した名前順のカードを採点する */
 function scoreManualDeck(input: OptimizeInput, cardIds: string[]): UnitResult {
-  const result = evaluateManualUnit({
+  const result = runManualUnitWasm({
     ...input,
     settings: { ...input.settings, selectedCards: cardIds },
   })
@@ -544,7 +546,7 @@ describeCpSat('CP-SATによる最適編成検証', () => {
     const result = runVerifier(payload)
 
     expect(result.exitCode).toBe(0)
-    expect(result.output.status).toBe('optimal')
+    expect(result.output.status).toBe(CpSatStatus.Optimal)
     expect(result.output.optimalScore).toBe(oracle.score)
     expect(result.output.bestRentalCardId).toBe(oracle.rentalId)
     const bestCardIds = result.output.bestCardIds
@@ -564,7 +566,7 @@ describeCpSat('CP-SATによる最適編成検証', () => {
     const result = runVerifier(payload)
 
     expect(result.exitCode).toBe(0)
-    expect(result.output.status).toBe('optimal')
+    expect(result.output.status).toBe(CpSatStatus.Optimal)
     expect(result.output.optimalScore).toBe(oracle.score)
     expect(result.output.bestRentalCardId).toBe(oracle.rentalId)
     const bestCardIds = result.output.bestCardIds
@@ -575,20 +577,16 @@ describeCpSat('CP-SATによる最適編成検証', () => {
   }, 30_000)
 
   it('同点編成を受け入れ、低スコア候補と点数不一致を検出する', async () => {
-    // 指定した小規模条件をTypeScript Optimizerで解き、6枚編成の最良候補を作る
+    // 指定した小規模条件をRust/WASM Optimizerで解き、6枚編成の最良候補を作る
     const input = makeInput()
-    const optimizerResult = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
+    const optimizerResult = await runUnitOptimizerWasm(input)
     expect(optimizerResult).not.toBeNull()
     if (!optimizerResult) return
 
-    // TypeScriptの最良候補を基準に、CP-SATが同じ最高点を証明できるか確認する
+    // Rust/WASMの最良候補を基準に、CP-SATが同じ最高点を証明できるか確認する
     const optimal = runVerifier(makePayload(input, optimizerResult))
     expect(optimal.exitCode).toBe(0)
-    expect(optimal.output.status).toBe('optimal')
+    expect(optimal.output.status).toBe(CpSatStatus.Optimal)
     expect(optimal.output.candidateScore).toBe(optimizerResult.totalScore)
 
     const selectedIds = optimizerResult.members.map((member) => member.card.name)
@@ -604,7 +602,7 @@ describeCpSat('CP-SATによる最適編成検証', () => {
     // 同じ点の別編成でも、カード名の一致を要求せず最適として扱うことを確認する
     const tied = runVerifier(makePayload(input, optimizerResult, { cardIds: tiedIds, score: tiedResult.totalScore }))
     expect(tied.exitCode).toBe(0)
-    expect(tied.output.status).toBe('optimal')
+    expect(tied.output.status).toBe(CpSatStatus.Optimal)
 
     const weakerIds = [
       'rental-assist',
@@ -620,7 +618,7 @@ describeCpSat('CP-SATによる最適編成検証', () => {
       makePayload(input, optimizerResult, { cardIds: weakerIds, score: weakerResult.totalScore }),
     )
     expect(weaker.exitCode).toBe(1)
-    expect(weaker.output.status).toBe('non_optimal')
+    expect(weaker.output.status).toBe(CpSatStatus.NonOptimal)
     expect(weaker.output.bestKnownScore).toBeGreaterThan(weakerResult.totalScore)
 
     // 入力点とカードから再計算した点が違う場合、探索前に不一致を返すことを確認する
@@ -631,7 +629,7 @@ describeCpSat('CP-SATによる最適編成検証', () => {
       }),
     )
     expect(mismatched.exitCode).toBe(1)
-    expect(mismatched.output.status).toBe('score_mismatch')
+    expect(mismatched.output.status).toBe(CpSatStatus.ScoreMismatch)
     expect(mismatched.output.modeledCandidateScore).toBe(optimizerResult.totalScore)
   }, 60_000)
 })

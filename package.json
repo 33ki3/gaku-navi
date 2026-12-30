@@ -8,6 +8,7 @@
       "i18next.config.ts",
       "src/main.tsx",
       "src/appBootstrap.tsx",
+      "scripts/buildWasm.mjs",
       "scripts/regression.ts",
       "scripts/cpSatSummary.ts",
       "scripts/calculationRegression.ts",
@@ -19,12 +20,12 @@
     ]
   },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
+    "dev": "node scripts/buildWasm.mjs && vite",
+    "build": "node scripts/buildWasm.mjs && tsc -b && vite build",
     "format": "prettier --write \"src/**/*.{ts,tsx}\"",
-    "test": "vitest",
-    "checks": "eslint . && prettier --check \"src/**/*.{ts,tsx}\" && knip --reporter compact && i18next-cli status && i18next-cli status --unused && tsc -p tsconfig.app.json --noEmit && vitest run",
-    "cp-sat": "RUN_CP_SAT_VERIFICATION=1 vitest run --no-file-parallelism src/__tests__/verification/cpSatOptimizer.test.ts src/__tests__/verification/optimizerMatrix.test.ts",
+    "test": "node scripts/buildWasm.mjs && vitest",
+    "checks": "node scripts/buildWasm.mjs && cargo test --manifest-path rust/unit-optimizer-wasm/Cargo.toml && eslint . && prettier --check \"src/**/*.{ts,tsx}\" && knip --reporter compact && i18next-cli status && i18next-cli status --unused && tsc -p tsconfig.app.json --noEmit && vitest run",
+    "cp-sat": "node scripts/buildWasm.mjs && RUN_CP_SAT_VERIFICATION=1 vitest run --no-file-parallelism src/__tests__/verification/cpSatOptimizer.test.ts src/__tests__/verification/optimizerMatrix.test.ts",
     "regression": "tsc -p scripts/tsconfig.json && node node_modules/.tmp/regression/regression.js"
   },
   "dependencies": {

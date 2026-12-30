@@ -10,7 +10,6 @@ import type { AppPreferences, PersistedFilterState } from '../types/app'
 import type { CalculationVariantPatch, ScoreSettingsVariantPatch, UnitSettingsVariantPatch } from '../types/calculation'
 import type { CardCountCustom, CardCustomData, ParameterValues, SupportCard } from '../types/card'
 import * as enums from '../types/enums'
-import { isActionId } from '../utils/domainValueValidation'
 import { isUserSupportCardFormValue } from '../utils/userSupportCardValidation'
 import { isEnumValue, isFiniteNumber, isRecord } from '../utils/valueValidation'
 import * as webMcpConstant from './constants'
@@ -337,9 +336,8 @@ function parseScoreActionCounts(value: unknown): Partial<Record<enums.ActionIdTy
   const parsed = parseActionCounts(value)
   if (parsed === null) return null
 
-  const visibleActionIds = new Set(data.ActionCategoryList.map(({ id }) => id))
   // 点数設定フォームに表示されないアクションは、外部入力でも指定できないようにする
-  return Object.keys(parsed).every((actionId) => isActionId(actionId) && visibleActionIds.has(actionId)) ? parsed : null
+  return Object.keys(parsed).every(data.isVisibleScoreActionId) ? parsed : null
 }
 
 /**
@@ -558,7 +556,6 @@ function parseUnitSettingsPatch(value: unknown): UnitSettingsVariantPatch | null
       webMcp.WebMcpSchemaField.ExcludeContestSkillCards,
       webMcp.WebMcpSchemaField.ExcludeContestPItems,
       webMcp.WebMcpSchemaField.IgnoreCardExclusions,
-      webMcp.WebMcpSchemaField.ExhaustiveCandidateLimit,
     ])
   )
     return null
@@ -577,7 +574,7 @@ function parseUnitSettingsPatch(value: unknown): UnitSettingsVariantPatch | null
   }
 
   if (input.spConstraint !== undefined) {
-    const spConstraint = parseUnitParameterValues(input.spConstraint, 0, constant.SP_TOTAL_MAX)
+    const spConstraint = parseUnitParameterValues(input.spConstraint, 0, constant.UNIT_SIZE)
     if (spConstraint === null) return null
     patch.spConstraint = spConstraint
   }
@@ -655,19 +652,6 @@ function parseUnitSettingsPatch(value: unknown): UnitSettingsVariantPatch | null
     }
     patch.paramCapOverride = input.paramCapOverride
   }
-  if (input.exhaustiveCandidateLimit !== undefined) {
-    const exhaustiveCandidateLimit = input.exhaustiveCandidateLimit
-    if (
-      !isFiniteNumber(exhaustiveCandidateLimit) ||
-      !Number.isSafeInteger(exhaustiveCandidateLimit) ||
-      exhaustiveCandidateLimit < constant.CANDIDATE_LIMIT_MIN ||
-      exhaustiveCandidateLimit > constant.CANDIDATE_LIMIT_MAX
-    ) {
-      return null
-    }
-    patch.exhaustiveCandidateLimit = exhaustiveCandidateLimit
-  }
-
   // 省略された項目は現在の設定を使うため、入力に含まれた項目だけを返す
   return patch
 }

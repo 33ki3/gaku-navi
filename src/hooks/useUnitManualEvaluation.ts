@@ -1,91 +1,40 @@
-/**
- * 手動編成の評価と、既存結果のスコア再計算を管理する
- */
+/** 手動で選んだカードか、現在の結果のメンバーを最新の設定で採点する */
 import { type Dispatch, type SetStateAction, useCallback } from 'react'
 
-import type { CardCountCustom } from '../types/card'
-import type { UnitResult, UnitSimulatorSettings } from '../types/unit'
-import type { BuildUnitRuntimeInput } from '../types/unitOptimizer'
+import type { EvaluateUnitCards, UnitResult } from '../types/unit'
+import type { OptimizeInput } from '../types/unitOptimizer'
 import { saveUnitResult } from '../utils/unitResultStorage'
-import { evaluateManualUnit } from '../utils/unitSimulator'
-
-/** 手動編成評価フックの引数 */
-interface UseUnitManualEvaluationOptions {
-  settings: UnitSimulatorSettings
-  result: UnitResult | null
-  buildRuntimeInput: BuildUnitRuntimeInput
-  setResult: Dispatch<SetStateAction<UnitResult | null>>
-  setHasCalculated: Dispatch<SetStateAction<boolean>>
-  setIsCalculating: Dispatch<SetStateAction<boolean>>
-}
-
-/** 手動編成評価フックの返却値 */
-interface UnitManualEvaluationActions {
-  calculate: () => void
-  recalculateScores: (custom?: CardCountCustom) => void
-  evaluateCurrentCards: () => void
-}
+import { runManualUnitWasm } from '../utils/unitOptimizer/unitOptimizerWasm'
 
 /**
- * 手動編成の計算操作を提供する
+ * 選択変更と点数設定変更のどちらも、描画後の同期処理で一度だけ採点する
  *
- * @param options - 設定、現在結果、入力構築関数、状態更新関数
- * @returns 通常計算・スコア再計算・現在編成評価の操作
+ * @param input - 自動編成と共通の採点条件
+ * @param setResult - 評価後の結果を画面に反映する処理
+ * @param setHasCalculated - 初回の手動採点が済んだことを記録する処理
+ * @returns 指定したメンバー、または現在選択しているカードを採点する関数
  */
-export function useUnitManualEvaluation(options: UseUnitManualEvaluationOptions): UnitManualEvaluationActions {
-  const { settings, result, buildRuntimeInput, setResult, setHasCalculated, setIsCalculating } = options
-
-  const calculate = useCallback(() => {
-    // 計算開始を先に通知し、重い評価処理を次のフレームへ送る
-    setIsCalculating(true)
-    const input = buildRuntimeInput(settings)
-
-    requestAnimationFrame(() => {
-      const optimized = evaluateManualUnit(input)
-      // 手動編成の結果も最適化結果と同じ保存経路へ通す
-      setResult(optimized)
-      setHasCalculated(true)
-      setIsCalculating(false)
-      if (optimized !== null) saveUnitResult(optimized)
-    })
-  }, [settings, buildRuntimeInput, setResult, setHasCalculated, setIsCalculating])
-
-  const recalculateScores = useCallback(
-    (custom?: CardCountCustom) => {
-      // 編成メンバーは変えず、回数調整や点数設定だけを再評価する
-      if (result === null || result.members.length === 0) return
-
-      // 保存結果のレンタル名を明示し、現在の表示順とは独立して再評価する
-      const recalcSettings: UnitSimulatorSettings = {
-        ...settings,
-        selectedCards: result.members.map((member) => member.card.name),
-        rentalCardName: result.members.find((member) => member.isRental)?.card.name ?? null,
-      }
-      const updated = evaluateManualUnit(buildRuntimeInput(recalcSettings, custom))
-      if (updated === null) return
-
+export function useUnitManualEvaluation(
+  input: OptimizeInput,
+  setResult: Dispatch<SetStateAction<UnitResult | null>>,
+  setHasCalculated: Dispatch<SetStateAction<boolean>>,
+) {
+  return useCallback<EvaluateUnitCards>(
+    (members) => {
+      // 再採点時は表示中の並びに依存せず、保存結果のメンバーとレンタルを維持する
+      const settings = members
+        ? {
+            ...input.settings,
+            selectedCards: members.map((member) => member.card.name),
+            rentalCardName: members.find((member) => member.isRental)?.card.name ?? null,
+          }
+        : input.settings
+      const updated = runManualUnitWasm({ ...input, settings })
+      if (members && !updated) return
       setResult(updated)
-      saveUnitResult(updated)
+      if (!members) setHasCalculated(true)
+      if (updated) saveUnitResult(updated)
     },
-    [result, settings, buildRuntimeInput, setResult],
+    [input, setResult, setHasCalculated],
   )
-
-  const evaluateCurrentCards = useCallback(() => {
-    // 計算結果と手動編成がずれたときだけ、現在のカードを評価する
-    const filledCards = settings.selectedCards.filter((cardName): cardName is string => cardName !== null)
-    if (filledCards.length === 0) return
-
-    const input = buildRuntimeInput({
-      ...settings,
-      selectedCards: filledCards,
-    })
-    requestAnimationFrame(() => {
-      const evaluated = evaluateManualUnit(input)
-      setResult(evaluated)
-      setHasCalculated(true)
-      if (evaluated !== null) saveUnitResult(evaluated)
-    })
-  }, [settings, buildRuntimeInput, setResult, setHasCalculated])
-
-  return { calculate, recalculateScores, evaluateCurrentCards }
 }

@@ -33,6 +33,7 @@ import {
   isUncapRecord,
 } from './storageCollectionValidation'
 import { isSupportCard, isSupportCardArray } from './supportCardValidation'
+import { fillUnitSimulatorSettingsDefaults } from './unitSimulatorSettings'
 import { isEnumValue, isRecord } from './valueValidation'
 
 /** 既存のutility利用者へ公開するエクスポート対象キーの型 */
@@ -277,7 +278,7 @@ const IMPORT_VALUE_DEFINITIONS: Record<ExportKey, ImportValueDefinition> = {
   [constant.UNIT_SIMULATOR_STORAGE_KEY]: {
     ...IMPORT_VALUE_METADATA[constant.UNIT_SIMULATOR_STORAGE_KEY],
     validate: isUnitSimulatorSettings,
-    fillDefaults: (value) => fillObjectDefaults(value, constant.DEFAULT_UNIT_SIMULATOR_SETTINGS),
+    fillDefaults: fillUnitSimulatorSettingsDefaults,
     salvage: (value) => salvageObjectArrayFields(value, UNIT_SETTINGS_ARRAY_FIELDS, isUnitSimulatorSettings),
   },
   [constant.USER_SUPPORTS_STORAGE_KEY]: {

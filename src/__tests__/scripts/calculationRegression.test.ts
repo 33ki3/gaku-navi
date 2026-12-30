@@ -22,6 +22,7 @@ function observation(
         uncap: number
         isRental: boolean
         cardScore: number
+        parameterBonus?: number
       }>
     }
   } = {},
@@ -51,8 +52,15 @@ describe('計算回帰レポート', () => {
     const lineup = {
       totalScore: 100,
       members: [
-        { name: 'ダンスカード', parameterType: 'dance', uncap: 4, isRental: false, cardScore: 240 },
-        { name: 'ボーカルカード', parameterType: 'vocal', uncap: 4, isRental: false, cardScore: 210 },
+        { name: 'ダンスカード', parameterType: 'dance', uncap: 4, isRental: false, cardScore: 240, parameterBonus: 0 },
+        {
+          name: 'ボーカルカード',
+          parameterType: 'vocal',
+          uncap: 4,
+          isRental: false,
+          cardScore: 210,
+          parameterBonus: 60,
+        },
       ],
     }
     const report = compareCalculationObservations(
@@ -68,12 +76,12 @@ describe('計算回帰レポート', () => {
     const markdown = renderCalculationRegressionReport(report)
 
     expect(report.changes).toHaveLength(0)
-    expect(report.comparedScenarios[0]?.plan).toBe('Sense')
+    expect(report.comparedScenarios[0]?.plan).toBe('センス')
     expect(report.randomizedProfiles[0]).toMatchObject({
       id: 'optimization-random-01',
       description: 'condition optimization-random-01',
       profile,
-      plan: 'Sense',
+      plan: 'センス',
       baseScore: 100,
       headScore: 100,
       baseLineup: lineup,
@@ -83,10 +91,14 @@ describe('計算回帰レポート', () => {
       changed: false,
     })
     expect(markdown).toContain('run-seed')
-    expect(markdown).toContain('| 状態 | 条件 | プラン | Base総合点 | Head総合点 | 差 |')
+    expect(markdown).toContain('| 状態 | 条件 | プラン | 変更前の総合点 | 変更後の総合点 | 差 |')
     expect(markdown).toContain('✅ 一致')
-    expect(markdown).toContain('Base / Head共通の最適編成（アプリの結果）')
+    expect(markdown).toContain('変更前後共通の最適編成')
+    expect(markdown).toContain('| タイプ | カード | 凸数 | カード点（連携・パラボ込み） |')
+    expect(markdown).not.toContain('うちパラボ')
     expect(markdown).toContain('| Vo | ボーカルカード | 4凸 | 210 |')
+    expect(markdown).toContain('|  | カード点合計 |  | 450 |')
+    expect(markdown).toContain('|  | 総合点 |  | 100 |')
     expect(markdown).toContain('条件設定:')
     expect(markdown).toContain('レッスン配分 Vo7・Da1')
     expect(markdown).toContain('パラメータボーナス Vo 30%・Da 25%・Vi 40%')
@@ -183,10 +195,11 @@ describe('計算回帰レポート', () => {
     const markdown = renderCalculationRegressionReport(report)
 
     expect(markdown).toContain('# 計算回帰テスト')
-    expect(markdown).toContain('| HIF / Vo7・Da1 | Sense |')
-    expect(markdown).toContain('最適編成（Base / アプリの結果）')
+    expect(markdown).toContain('| HIF / Vo7・Da1 | センス |')
+    expect(markdown).toContain('最適編成（変更前 / アプリの結果）')
+    expect(markdown).toContain('カード点（パラボ除外）')
     expect(markdown).toContain('| Vo | Base Vo | 2凸 | 240 |')
-    expect(markdown).toContain('最適編成（Head / アプリの結果）')
+    expect(markdown).toContain('最適編成（変更後 / アプリの結果）')
     expect(markdown).toContain('| Vo | Voカード | 4凸 | 320 |')
     expect(markdown).toContain('| Da | Daカード | 3凸（レンタル） | 280 |')
   })
@@ -203,7 +216,7 @@ describe('計算回帰レポート', () => {
     const markdown = renderCalculationRegressionReport(report)
 
     expect(report.randomizedProfiles[0]).toMatchObject({ baselinePresent: false, changed: true })
-    expect(markdown).toContain('Baseに比較条件がありません。Headの結果を表示します。')
-    expect(markdown).not.toContain('BaseとHeadの計算結果は一致しました。')
+    expect(markdown).toContain('変更前に比較条件がありません。変更後の結果を表示します。')
+    expect(markdown).not.toContain('変更前後の計算結果は一致しました。')
   })
 })

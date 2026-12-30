@@ -20,7 +20,7 @@ import * as enums from '../types/enums'
 import type { UnitSimulatorSettings } from '../types/unit'
 import { calculateCardWithSettings } from '../utils/calculator/calculateCardScores'
 import { createDefaultSettings, normalizeScoreSettings, normalizeScoreSettingsDerived } from '../utils/scoreSettings'
-import { exhaustiveOptimizeAsync } from '../utils/unitSimulator'
+import { runUnitOptimizerWasm } from '../utils/unitOptimizer/unitOptimizerWasm'
 
 const targetCardName = 'もうすぐ本番ですね'
 // 全サポートから総当たりする最適編成の観測には、Vitest既定の5秒より長い上限を設ける
@@ -51,6 +51,7 @@ interface CalculationObservation {
       uncap: enums.UncapType
       isRental: boolean
       cardScore: number
+      parameterBonus: number
     }>
   }
 }
@@ -100,18 +101,14 @@ async function observeOptimizer(
     ...readValidatedTestScoreSettingsOptions().unitSettings,
     ...semanticInput.settings,
   }
-  const result = await exhaustiveOptimizeAsync(
-    {
-      settings,
-      scoreSettings,
-      cardUncaps,
-      allCards: data.AllCards,
-      cardByName: new Map(data.AllCards.map((card) => [card.name, card])),
-      excludedCardNames: [],
-    },
-    () => undefined,
-    () => false,
-  )
+  const result = await runUnitOptimizerWasm({
+    settings,
+    scoreSettings,
+    cardUncaps,
+    allCards: data.AllCards,
+    cardByName: new Map(data.AllCards.map((card) => [card.name, card])),
+    excludedCardNames: [],
+  })
 
   expect(result).not.toBeNull()
   if (!result) return
@@ -143,7 +140,8 @@ async function observeOptimizer(
         parameterType: card.parameter_type,
         uncap,
         isRental,
-        cardScore: cardResult.totalIncrease - cardResult.parameterBonus + supportSynergy,
+        cardScore: cardResult.totalIncrease + supportSynergy,
+        parameterBonus: cardResult.parameterBonus,
       })),
     },
   })

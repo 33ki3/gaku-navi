@@ -11,7 +11,7 @@ import { AppPageContent } from './components/app/AppPageContent'
 import { AppSettingsPanels } from './components/app/AppSettingsPanels'
 import { PageLoadingFallback } from './components/ui/PageLoadingFallback'
 import * as constant from './constant'
-import { CardDataProvider, CardUIProvider } from './contexts/CardContext'
+import { CardDataProvider, CardUIProvider, EffectiveActionCountsContext } from './contexts/CardContext'
 import * as data from './data'
 import { useAppState } from './hooks'
 import { useAchievementCalculatorProgress } from './hooks/useAchievementCalculatorProgress'
@@ -147,28 +147,30 @@ function App() {
                 onOpenDataManagement={() => setDataManagementOpen(true)}
                 onCloseDataManagement={() => setDataManagementOpen(false)}
               />
-              <AppModals
-                state={state}
-                cardInteractions={cardInteractions}
-                options={options}
-                panelRightOffset={panelRightOffset}
-                onSaveUserSupport={saveUserSupport}
-                onPreferencesChange={updatePreferences}
-                onScoreSettingsChange={updateScoreSettings}
-                onUnitSettingsChange={updateUnitSettings}
-                onCardUncapChange={updateCardUncap}
-              />
-              <AppSettingsPanels
-                state={state}
-                navigation={navigation}
-                selection={selection}
-                cardListMode={cardListMode}
-                reserveMobileNavSpace={options.preferences.showMobileBottomNav}
-                presets={presets}
-                presetCommand={applicationCommands.presets}
-                onScoreSettingsChange={updateScoreSettings}
-                onUnitSettingsChange={updateUnitSettings}
-              />
+              <EffectiveActionCountsContext value={state.scores.effectiveCounts}>
+                <AppModals
+                  state={state}
+                  cardInteractions={cardInteractions}
+                  options={options}
+                  panelRightOffset={panelRightOffset}
+                  onSaveUserSupport={saveUserSupport}
+                  onPreferencesChange={updatePreferences}
+                  onScoreSettingsChange={updateScoreSettings}
+                  onUnitSettingsChange={updateUnitSettings}
+                  onCardUncapChange={updateCardUncap}
+                />
+                <AppSettingsPanels
+                  state={state}
+                  navigation={navigation}
+                  selection={selection}
+                  cardListMode={cardListMode}
+                  reserveMobileNavSpace={options.preferences.showMobileBottomNav}
+                  presets={presets}
+                  presetCommand={applicationCommands.presets}
+                  onScoreSettingsChange={updateScoreSettings}
+                  onUnitSettingsChange={updateUnitSettings}
+                />
+              </EffectiveActionCountsContext>
             </div>
           </CardUIProvider>
         </CardDataProvider>

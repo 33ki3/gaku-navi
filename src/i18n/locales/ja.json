@@ -620,19 +620,19 @@
     "tools": {
       "get_achievement_catalog": {
         "title": "アチーブ計算機の項目一覧",
-        "description": "idol_id省略時は計算機の選択アイドル。更新に使う項目ID・報酬段階・Pアイドル条件を取得する"
+        "description": "アチーブのIDと項目を取得。sectionで区分を指定。idol_id省略時は選択中。includeDetailsで報酬条件付き"
       },
       "get_achievement_state": {
         "title": "アチーブ計算機の集計",
-        "description": "最新の共通達成記録・revision・カテゴリ別の簡易集計・EXP・PLvと、idol_idで指定したアイドルの達成記録・内訳を取得する。idol_id省略時は画面の選択アイドル。保存内容を変更しない"
+        "description": "EXP・PLv・revisionを取得する。includeDetailsで共通記録と指定アイドルの内訳付き"
       },
       "update_achievement_progress": {
         "title": "アチーブ計算機の達成状況を更新",
-        "description": "actionで指定した1項目を画面と同じ保存処理で更新する。IDはget_achievement_catalogで取得。road_starのstage_indexとstar_indexは0始まりで、星は独立。other_expは負数可。expected_revision指定時は古い状態の上書きを拒否する。更新後は変更項目・revision・EXP/PLv概要を返す。詳細な状態はget_achievement_stateで取得する"
+        "description": "アチーブ1件を保存する。IDはget_achievement_catalogを参照。星の位置は0始まりで独立。other_expは負数可。expected_revisionで競合を検出する"
       },
       "search_support_cards": {
         "title": "サポートカード検索",
-        "description": "名前・入手方法・能力・イベント名でカードを検索する"
+        "description": "サポート・Pアイテム・スキルカード・イベントの名前や、属性・入手方法・アビリティの表示名とIDで検索する"
       },
       "get_support_card": {
         "title": "サポートカード詳細",
@@ -640,39 +640,39 @@
       },
       "get_support_card_score": {
         "title": "サポートカード点数",
-        "description": "現在設定でカードの点数と内訳を取得する"
+        "description": "現在の点数を取得する。includeDetailsで内訳付き"
       },
       "get_calculation_capabilities": {
         "title": "計算パラメータ一覧",
-        "description": "計算用IDと入力上限を区分別に取得する"
+        "description": "計算用IDと入力範囲を取得する。card_count_customではカードごとの自動回数・現在値・上限も返す"
       },
       "compare_support_card_scores": {
         "title": "サポートカード点数比較",
-        "description": "保存せず複数条件のカード点数を比較する"
+        "description": "保存せずカードの点数を比較する。includeDetailsで内訳付き"
       },
       "compare_unit_optimizations": {
         "title": "最適編成比較",
-        "description": "保存せず複数条件の最適編成を比較する"
+        "description": "保存せず編成の合計と連携込みの各点を比較する。includeDetailsで単体点と内訳付き"
       },
       "get_current_app_state": {
         "title": "現在のアプリ状態",
-        "description": "状態概要と指定sectionを取得する"
+        "description": "現在の状態の概要と、指定した項目の詳細を取得する"
       },
       "update_card_filters": {
         "title": "カード一覧フィルターを更新",
-        "description": "絞り込み・並び順の指定項目を更新する"
+        "description": "絞り込み・並び順を更新する。includeDetailsで変更前後も取得"
       },
       "update_app_preferences": {
         "title": "表示設定を更新",
-        "description": "表示設定の指定項目を更新・保存する"
+        "description": "表示設定を更新する。includeDetailsで変更前後も取得"
       },
       "update_calculation_settings": {
         "title": "計算設定を更新",
-        "description": "計算設定・凸数・回数調整を更新・保存する"
+        "description": "計算設定・凸数・回数を保存する。includeDetailsで変更前後の設定付き"
       },
       "get_score_presets": {
         "title": "点数設定プリセット一覧",
-        "description": "保存済み点数プリセットを取得する"
+        "description": "保存済みプリセットの名前を取得する。nameで絞り込み、includeDetailsで設定付き"
       },
       "upsert_score_preset": {
         "title": "点数設定プリセットを保存",
@@ -680,7 +680,7 @@
       },
       "load_score_preset": {
         "title": "点数設定プリセットを読み込む",
-        "description": "プリセットを現在設定へ読み込む"
+        "description": "指定プリセットを読み込んで保存する。includeDetailsで適用内容付き"
       },
       "preview_delete_score_preset": {
         "title": "点数設定プリセット削除を確認",
@@ -692,7 +692,7 @@
       },
       "get_user_data_export": {
         "title": "ユーザーデータを書き出す",
-        "description": "選択データをJSONで取得する。保存値は変更しない"
+        "description": "対象キーと容量を取得する。includeDetailsでJSON本文付き"
       },
       "download_user_data_export": {
         "title": "ユーザーデータをファイル保存",
@@ -731,28 +731,6 @@
         "description": "モーダル・カード・パネル・編集モードを操作する"
       }
     },
-    "schema": {
-      "search_query": "検索語。省略または空文字なら全カードを対象にする",
-      "card_name": "サポートカードの完全一致する名前",
-      "comparison_card_name": "比較するサポートカードの完全一致する名前",
-      "capability_card_name": "card_count_custom区分で調べるサポートカードの完全一致する名前",
-      "schedule_selections": "週番号をキーにした活動ID。現在のシナリオでその週に表示される選択肢だけ指定できる",
-      "action_counts": "アクション回数の差分。通常レッスンはnormal_lesson_vo/normal_lesson_da、SSR取得はssr_card_acquireを使う",
-      "card_uncap_all": "全サポートへ一括適用する凸数。個別指定があれば個別指定を優先する",
-      "card_uncaps": "カード名→凸数。1枚だけの個別変更にも、複数または全カードの一括変更にも使う",
-      "card_count_custom": "カード名→個別回数調整。指定カードだけを現在値へ上書きする",
-      "clear_card_count_custom": "指定カードの回数調整を削除する",
-      "clear_filters": "trueなら絞り込み条件を既定値へ戻してから差分を適用する",
-      "support_card_input": "ユーザー定義サポートフォームと同じSupportCard形式。内部フィールドはフォームのJSONを使用し、保存時に既存の厳密な検証を行う。必須項目はname, rarity, plan, type, parameter_type, source, release_date, abilities, events, p_item, skill_card",
-      "selected_export_keys": "省略時はすべてのユーザーデータを対象にする",
-      "import_json": "get_user_data_exportまたは画面のJSON編集欄と同じ形式",
-      "import_confirmation": "対象キーと警告を確認した場合だけtrue",
-      "preset_name": "プリセット名",
-      "preset_overwrite": "同名がある場合に上書きするか。省略時false",
-      "delete_confirmation": "削除内容を確認した場合だけtrue",
-      "undo_confirmation": "取り消しを確認した場合だけtrue",
-      "user_support_old_name": "編集前のサポート名。省略時は新規追加"
-    },
     "undo": {
       "update_card_filters": "カード一覧フィルターの変更",
       "update_app_preferences": "アプリ表示設定の変更",
@@ -779,6 +757,7 @@
       "user_support_not_found": "ユーザー定義サポートが見つかりません: {{cardName}}",
       "invalid_schedule_configuration": "シナリオと難易度の組み合わせが不正です",
       "invalid_section": "sectionが不正です",
+      "invalid_details": "includeDetailsには真偽値を指定してください",
       "card_count_custom_card_name_required": "card_count_customではcardNameを指定してください",
       "no_feasible_sp_total": "SP発生率の必要枚数合計が{{unitSize}}枚を超えています",
       "no_feasible_type_min_total": "タイプ別最小枚数の合計が{{unitSize}}枚を超えています",
@@ -873,6 +852,7 @@
     "message": {
       "not_found": "見つかりませんでした",
       "clear_filters": "条件をクリア",
+      "startup_load_failed": "初期データを読み込めませんでした。\nページを再読み込みしてください。",
       "no_lessons": "レッスンが選択されていません",
       "export_success": "エクスポートしました",
       "export_failed": "エクスポートに失敗しました",
@@ -1139,13 +1119,13 @@
         "random_enhance": "ランダム強化",
         "random_enhance_trigger": "スキルカード強化（メンタル/アクティブ個別は対象外）",
         "select_delete": "選択して削除",
-        "select_delete_trigger": "スキルカード削除 / メンタルスキルカード削除 / アクティブスキルカード削除",
+        "select_delete_trigger": "スキルカード削除 / メンタルスキルカード削除 / アクティブスキルカード削除 / トラブルカード削除",
         "card_change": "スキルカードチェンジ",
         "card_change_trigger": "スキルカードチェンジ",
         "p_drink_acquire": "Pドリンク獲得",
         "p_drink_acquire_trigger": "Pドリンク獲得",
         "trouble_delete": "トラブルカード削除",
-        "trouble_delete_trigger": "トラブルカード削除",
+        "trouble_delete_trigger": "スキルカード削除 / トラブルカード削除",
         "note_count": "※ Pアイテムの「プロデュース中N回」はN回分カウントされます"
       },
       "tooltip_filter": "同カテゴリ内はOR（どれか一つ）、異なるカテゴリ間はAND（すべて満たす）",
@@ -1188,7 +1168,6 @@
     "rental_slot_empty": "レンタル枠",
     "auto_optimize": "最適編成を計算",
     "progress_count": "{{done}} / {{total}} 通り目",
-    "cancel_confirm": "計算をキャンセルしますか？現在見つかっている最良結果を保持します。",
     "auto_optimize_tip": "固定サポート以外を自動で最適な組み合わせに入れ替えます",
     "auto_optimize_section_tip": "編成設定と点数設定の内容に応じて、固定していない枠の最適編成を計算します",
     "schedule_incomplete_warning": "点数設定で未設定のスケジュールがあります",
@@ -1222,8 +1201,6 @@
       "exclude_contest_skill_cards_tip": "スキルカードを獲得するサポートを最適化候補から除外します",
       "exclude_contest_p_items": "メモリ化Pアイテム持ちを除外",
       "exclude_contest_p_items_tip": "メモリーに入るPアイテムを獲得するサポートを最適化候補から除外します",
-      "candidate_limit": "全サポート 上位枚数",
-      "candidate_limit_tip": "全サポートの点数上位何枚で最適化を実施するか設定します。枚数が多いほど精度が上がりますが計算時間が長くなります",
       "options": "オプション",
       "card_exclusion_mode": "除外設定",
       "card_exclusion_mode_active": "除外設定を終了",

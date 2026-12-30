@@ -115,6 +115,18 @@ export const ApplicationDomain = {
 /** 変更確認用の状態番号を管理する設定名の型 */
 export type ApplicationDomainType = (typeof ApplicationDomain)[keyof typeof ApplicationDomain]
 
+/** 計算条件を反映するときに直前の確定値と比較する項目 */
+export const CalculationField = {
+  /** 点数設定 */
+  ScoreSettings: 'scoreSettings',
+  /** 最適編成の条件 */
+  UnitSimulatorSettings: 'unitSimulatorSettings',
+  /** サポートごとの凸数 */
+  CardUncaps: 'cardUncaps',
+  /** サポートごとの回数調整 */
+  CardCountCustom: 'cardCountCustom',
+} as const
+
 /** 保存後の画面反映で失敗した段階を示す値 */
 export const ApplicationStatePhase = {
   /** 画面へ新しい値を渡す段階 */

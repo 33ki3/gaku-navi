@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { type ImportCommandState, createCalculationCommand } from '../../application/command'
 import { DomainStateStore } from '../../application/domainStateStore'
+import { calculateCardForSnapshot } from '../../application/query/calculationQuery'
 import * as constant from '../../constant'
 import * as data from '../../data'
 import type { AppPreferences, PersistedFilterState } from '../../types/app'
@@ -22,6 +23,7 @@ import * as enums from '../../types/enums'
 import type { StorageEntry } from '../../types/storage'
 import type { UnitSimulatorSettings } from '../../types/unit'
 import { createCalculationSnapshot } from '../../utils/calculationSnapshot'
+import * as cardScoring from '../../utils/calculator/calculateCardScores'
 import { calculateCardWithSettings } from '../../utils/calculator/calculateCardScores'
 import { createDomainDigest, createDomainStateSnapshot } from '../../utils/domainRevision'
 import type { ScorePreset } from '../../utils/presetHelpers'
@@ -51,9 +53,9 @@ import {
 } from '../../webmcp/types'
 import { createTestAchievementBindings, createTestCommandStatePort } from '../fixtures/application'
 
-const WEB_MCP_MANIFEST_BUDGET_BYTES = 32 * 1024
-const WEB_MCP_STRING_SCHEMA_MANIFEST_BUDGET_BYTES = 36 * 1024
-const WEB_MCP_TOOL_BUDGET_BYTES = 8 * 1024
+const WEB_MCP_MANIFEST_BUDGET_BYTES = 28 * 1024
+const WEB_MCP_STRING_SCHEMA_MANIFEST_BUDGET_BYTES = 32 * 1024
+const WEB_MCP_TOOL_BUDGET_BYTES = 4 * 1024
 
 /** setterでテスト用snapshotを更新し、WebMCPの実行結果を検証するruntime */
 interface TestWebMcpRuntime extends WebMcpRuntime {
@@ -395,6 +397,14 @@ function createRuntime(cards = data.AllCards): TestWebMcpRuntime {
     getCards: () => snapshot.allCards,
     getCardByName: () => new Map([...cards, ...userSupports].map((card) => [card.name, card])),
     getCalculationSnapshot: () => currentSnapshot,
+    getCardResult(name) {
+      const current = this.getCalculationSnapshot()
+      const card = current.cardByName.get(name)
+      return card ? (calculateCardForSnapshot(current, card) ?? undefined) : undefined
+    },
+    get effectiveCounts() {
+      return cardScoring.createCardScoreCalculationContext(this.getCalculationSnapshot().scoreSettings).effectiveCounts
+    },
     setScoreSettings,
     setUnitSettings,
     setCardUncaps,
@@ -645,6 +655,44 @@ describe('webMcp tools', () => {
     })
   })
 
+  it('画面の日本語表記と内部IDの両方で検索でき、ユーザー定義の同名編集も反映する', async () => {
+    const card = data.AllCards.find(({ name }) => name === 'いたずらチャンス♪')
+    if (!card) throw new Error('検索対象がありません')
+    const user = { ...card, name: 'テスト', source: enums.SourceType.User, source_detail: '変更前の入手方法' }
+    const runtime = createRuntime([card, user])
+    const search = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.SearchSupportCards,
+    )
+    for (const query of ['フェス', 'HATSUBOSHI_FES']) {
+      expect(await search.execute({ query }, executionOptions)).toMatchObject({
+        total: 1,
+        cards: [{ name: card.name }],
+      })
+    }
+    expect(await search.execute({ query: 'スキルカード削除時' }, executionOptions)).toMatchObject({ total: 2 })
+    expect(await search.execute({ query: '変更前' }, executionOptions)).toMatchObject({ total: 1 })
+    user.source_detail = '変更後の入手方法'
+    expect(await search.execute({ query: '変更前' }, executionOptions)).toMatchObject({ total: 0 })
+    expect(await search.execute({ query: '変更後' }, executionOptions)).toMatchObject({ total: 1 })
+  })
+
+  it('絞り込みは選択した値ごとに数え、並び順や空白だけの検索語は含めない', async () => {
+    const runtime = createRuntime()
+    const tool = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.GetCurrentAppState,
+    )
+    const filters = runtime.getFilterState()
+    filters.searchTerm = '  '
+    filters.sortReverse = true
+    filters.rarities = [enums.RarityType.SSR, enums.RarityType.SR]
+    expect(await tool.execute({}, executionOptions)).toMatchObject({ summary: { filters: { activeFilterCount: 2 } } })
+    filters.searchTerm = 'スキル'
+    filters.spOnly = true
+    expect(await tool.execute({}, executionOptions)).toMatchObject({ summary: { filters: { activeFilterCount: 4 } } })
+  })
+
   it('現在設定の点数とvariant比較結果を返す', async () => {
     const runtime = createRuntime()
     const tools = createWebMcpTools(() => runtime)
@@ -664,7 +712,7 @@ describe('webMcp tools', () => {
     expect(detailedSettings).toHaveProperty('sections.calculation.unitSettings.plan')
 
     const currentScore = await getTool(tools, WebMcpToolName.GetSupportCardScore).execute(
-      { name: cardName },
+      { includeDetails: true, name: cardName },
       executionOptions,
     )
     expect(currentScore).toHaveProperty('card.name', cardName)
@@ -765,6 +813,243 @@ describe('webMcp tools', () => {
     setItemSpy.mockRestore()
   })
 
+  it('点数は要約し、指定されたときだけ全条件の内訳を付ける', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const name = data.AllCards[0].name
+    const score = getTool(tools, WebMcpToolName.GetSupportCardScore)
+    const current = await score.execute({ name }, executionOptions)
+    expect(current).toMatchObject({ calculated: true, score: expect.any(Number) })
+    expect(current).not.toHaveProperty('breakdown')
+    const compare = getTool(tools, WebMcpToolName.CompareSupportCardScores)
+    const input = { cardName: name, variants: [{ patch: {} }] }
+    const short = await compare.execute(input, executionOptions)
+    expect(short).not.toHaveProperty('current.breakdown')
+    expect(short).not.toHaveProperty('variants[0].breakdown')
+    const full = await compare.execute({ ...input, includeDetails: true }, executionOptions)
+    expect(full).toHaveProperty('current.breakdown.totalIncrease')
+    expect(full).toHaveProperty('variants[0].breakdown.totalIncrease')
+  })
+
+  it('一括更新は件数だけを返し、保存と取り消しには全件を使う', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const update = getTool(tools, WebMcpToolName.UpdateCalculationSettings)
+    const initial = runtime.getCalculationSnapshot().cardUncaps
+    expect(await update.execute({ cardUncapAll: 2, includeDetails: 'true' }, executionOptions)).toMatchObject({
+      error: { code: WebMcpErrorCode.InvalidInput },
+    })
+    expect(runtime.setCardUncaps).not.toHaveBeenCalled()
+    const result = await update.execute({ cardUncapAll: 2 }, executionOptions)
+    expect(result).toMatchObject({
+      applied: true,
+      undoAvailable: true,
+      changed: { cardUncapCount: data.AllCards.length },
+    })
+    expect(result).not.toHaveProperty('settings')
+    expect(result).not.toHaveProperty('before')
+    expect(Object.keys(runtime.getCalculationSnapshot().cardUncaps)).toHaveLength(data.AllCards.length)
+    await getTool(tools, WebMcpToolName.UndoLastChange).execute({ confirmation: true }, executionOptions)
+    expect(runtime.getCalculationSnapshot().cardUncaps).toEqual(initial)
+  })
+
+  it('プリセットは名前で絞り込んだ1件だけの詳細を取得できる', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const save = getTool(tools, WebMcpToolName.UpsertScorePreset)
+    for (const name of ['設定A', '設定B']) await save.execute({ name }, executionOptions)
+    const presets = getTool(tools, WebMcpToolName.GetScorePresets)
+    expect(await presets.execute({}, executionOptions)).toEqual({
+      count: 2,
+      presets: [{ name: '設定A' }, { name: '設定B' }],
+    })
+    const detailed = await presets.execute({ name: '設定B', includeDetails: true }, executionOptions)
+    expect(detailed).toMatchObject({ count: 1, presets: [{ name: '設定B', settings: expect.any(Object) }] })
+    expect(await presets.execute({ includeDetails: true }, executionOptions)).toHaveProperty('presets[1].settings')
+  })
+
+  it('アチーブの対象IDと集計を残し、報酬条件と記録の詳細を省略する', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const catalog = getTool(tools, WebMcpToolName.GetAchievementCatalog)
+    const state = getTool(tools, WebMcpToolName.GetAchievementState)
+    const short = await catalog.execute({}, executionOptions)
+    expect(short).toHaveProperty('idol[0].metric')
+    expect(short).not.toHaveProperty('idol[0].milestones')
+    expect(await catalog.execute({ includeDetails: true }, executionOptions)).toHaveProperty('idol[0].milestones')
+    const cards = await catalog.execute({ section: 'p_idol_cards' }, executionOptions)
+    expect(cards).toEqual({ idol_id: expect.any(String), p_idol_cards: expect.any(Array) })
+    const road = await catalog.execute({ section: 'road', includeDetails: true }, executionOptions)
+    expect(road).toHaveProperty('road.milestones')
+    expect(road).not.toHaveProperty('idol')
+    expect(await catalog.execute({ section: 'unknown' }, executionOptions)).toMatchObject({
+      error: { code: WebMcpErrorCode.InvalidInput },
+    })
+    const current = await state.execute({}, executionOptions)
+    expect(current).not.toHaveProperty('value')
+    expect(current).toMatchObject({
+      revision: runtime.getAchievementSnapshot().revision,
+      summary: { totalEarnedExp: expect.any(Number) },
+    })
+    expect(await state.execute({ includeDetails: true }, executionOptions)).toHaveProperty('value.idols')
+  })
+
+  it('対応シナリオを画面と共有し、省略した難易度を切り替え先に合わせる', async () => {
+    const tools = createWebMcpTools(createRuntime)
+    const tool = getTool(tools, WebMcpToolName.GetCalculationCapabilities)
+    const schedule = { section: WebMcpCapabilitySection.Schedule, scenario: enums.ScenarioType.Hif }
+    expect(await tool.execute(schedule, executionOptions)).toMatchObject({ difficulty: enums.DifficultyType.None })
+    expect(
+      await tool.execute({ ...schedule, difficulty: enums.DifficultyType.Legend }, executionOptions),
+    ).toMatchObject({ error: { code: WebMcpErrorCode.InvalidInput } })
+    expect(await tool.execute({ ...schedule, scenario: enums.ScenarioType.Nia }, executionOptions)).toMatchObject({
+      error: { code: WebMcpErrorCode.InvalidInput },
+    })
+    for (const invalid of [{ scenario: null }, { difficulty: null }, { hifLessonSplitSub: null }]) {
+      expect(await tool.execute({ ...schedule, ...invalid }, executionOptions)).toMatchObject({
+        error: { code: WebMcpErrorCode.InvalidInput },
+      })
+    }
+    expect(tool.inputSchema).toMatchObject({
+      properties: { scenario: { enum: Object.keys(data.SupportedScoreDifficulties) } },
+    })
+  })
+
+  it('点数だけなら一覧の非ゼロ値を使い、0点のときだけ採点対象外と区別する', async () => {
+    const runtime = createRuntime()
+    const name = data.AllCards[0].name
+    const detail = runtime.getCardResult(name)
+    if (!detail) throw new Error('採点結果がありません')
+    const totals = new Map([[name, 42]])
+    runtime.cardScores = totals
+    const read = vi.spyOn(runtime, 'getCardResult')
+    const tool = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.GetSupportCardScore,
+    )
+    const response = await tool.execute({ name }, executionOptions)
+    expect(response).toMatchObject({ calculated: true, score: 42 })
+    expect(response).not.toHaveProperty('breakdown')
+    expect(read).not.toHaveBeenCalled()
+    totals.set(name, 0)
+    read.mockReturnValueOnce({ ...detail, totalIncrease: 0 }).mockReturnValueOnce(undefined)
+    expect(await tool.execute({ name }, executionOptions)).toMatchObject({ calculated: true, score: 0 })
+    expect(await tool.execute({ name }, executionOptions)).toMatchObject({ calculated: false, score: 0 })
+  })
+
+  it('現在点は一覧で採点した内訳を使い、未計算のカードは再採点しない', async () => {
+    const runtime = createRuntime()
+    const tool = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.GetSupportCardScore,
+    )
+    const name = data.AllCards[0].name
+    const detail = runtime.getCardResult(name)
+    if (!detail) throw new Error('採点結果がありません')
+    const read = vi.spyOn(runtime, 'getCardResult').mockReturnValueOnce(detail).mockReturnValueOnce(undefined)
+    const score = vi.spyOn(cardScoring, 'calculateCardWithSettings')
+    try {
+      expect(await tool.execute({ includeDetails: true, name }, executionOptions)).toMatchObject({
+        calculated: true,
+        score: detail.totalIncrease,
+      })
+      expect(await tool.execute({ includeDetails: true, name }, executionOptions)).toMatchObject({
+        calculated: false,
+        score: 0,
+        breakdown: null,
+      })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(score).not.toHaveBeenCalled()
+    } finally {
+      score.mockRestore()
+    }
+  })
+
+  it('比較の基準と有効な条件だけを各1回採点し、不正な条件と未所持でも結果の順番を保つ', async () => {
+    const runtime = createRuntime()
+    const tools = createWebMcpTools(() => runtime)
+    const cardName = data.AllCards[0].name
+    const score = vi.spyOn(cardScoring, 'calculateCardWithSettings')
+    try {
+      const comparison = await getTool(tools, WebMcpToolName.CompareSupportCardScores).execute(
+        {
+          includeDetails: true,
+          cardName,
+          variants: [
+            { patch: { unitSettings: {} } },
+            { patch: { cardUncaps: { [cardName]: enums.UncapType.NotOwned } } },
+            { patch: { cardUncaps: { [cardName]: enums.UncapType.Zero } } },
+          ],
+        },
+        executionOptions,
+      )
+      expect(comparison).toMatchObject({
+        current: { calculated: true },
+        variants: [
+          { index: 0, valid: false },
+          { index: 1, valid: true, calculated: false, score: 0, breakdown: null },
+          { index: 2, valid: true, calculated: true, uncap: enums.UncapType.Zero },
+        ],
+      })
+      expect(score).toHaveBeenCalledTimes(2)
+    } finally {
+      score.mockRestore()
+    }
+  })
+
+  it('回数調整はレッスンに連動した上限と表示値を返し、保存した回数は維持する', async () => {
+    const runtime = createRuntime()
+    const capability = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.GetCalculationCapabilities,
+    )
+    const snapshot = runtime.getCalculationSnapshot()
+    const action = enums.ActionIdType
+    const cardName = '今はあえて、背を向けて'
+    snapshot.scoreSettings.useScheduleLimits = false
+    snapshot.cardCountCustom[cardName] = { selfTrigger: { [action.MSkillEnhance]: 2 } }
+    for (const count of [2, 1, 0, 2]) {
+      snapshot.scoreSettings.actionCounts = { [action.SpLessonVo]: count }
+      const response = await capability.execute(
+        { section: WebMcpCapabilitySection.CardCountCustom, cardName },
+        executionOptions,
+      )
+      expect(response).toMatchObject({
+        selfTrigger: {
+          [action.SkillEnhance]: { autoCount: count, max: count },
+          [action.MSkillEnhance]: { autoCount: 0, current: count, max: count },
+          [action.ASkillEnhance]: { current: 0, max: count },
+        },
+      })
+    }
+    expect(snapshot.cardCountCustom[cardName].selfTrigger?.[action.MSkillEnhance]).toBe(2)
+  })
+
+  it('Pアイテムの獲得と削除の上限を、画面と同じダンスSPレッスン回数から求める', async () => {
+    const runtime = createRuntime()
+    const snapshot = runtime.getCalculationSnapshot()
+    const action = enums.ActionIdType
+    snapshot.scoreSettings.useScheduleLimits = false
+    snapshot.scoreSettings.actionCounts = { [action.SpLessonDa]: 1 }
+    const capability = getTool(
+      createWebMcpTools(() => runtime),
+      WebMcpToolName.GetCalculationCapabilities,
+    )
+    expect(
+      await capability.execute(
+        { section: WebMcpCapabilitySection.CardCountCustom, cardName: 'いたずらチャンス♪' },
+        executionOptions,
+      ),
+    ).toMatchObject({
+      selfTrigger: {
+        [action.SkillAcquire]: { autoCount: 1, max: 1 },
+        [action.MSkillAcquire]: { max: 1 },
+        [action.Delete]: { autoCount: 1, max: 1 },
+        [action.ASkillDelete]: { max: 1 },
+      },
+    })
+  })
+
   it('省略した計算パラメータを区分ごとにオンデマンド取得する', async () => {
     const runtime = createRuntime()
     const tools = createWebMcpTools(() => runtime)
@@ -818,7 +1103,7 @@ describe('webMcp tools', () => {
       ),
     ).toMatchObject({ error: { code: WebMcpErrorCode.InvalidInput } })
 
-    const cardName = data.AllCards.find((card) => Object.keys(card.abilities).length > 0)!.name
+    const cardName = '仲直りしましょう'
     const cardCustom = await capabilityTool.execute(
       { section: WebMcpCapabilitySection.CardCountCustom, cardName },
       executionOptions,
@@ -826,7 +1111,13 @@ describe('webMcp tools', () => {
     expect(cardCustom).toMatchObject({
       section: WebMcpCapabilitySection.CardCountCustom,
       cardName,
-      selfTriggerActionIds: expect.any(Array),
+      selfTriggerActionIds: [
+        enums.ActionIdType.SkillAcquire,
+        enums.ActionIdType.MSkillAcquire,
+        enums.ActionIdType.SsrCardAcquire,
+        enums.ActionIdType.Delete,
+        enums.ActionIdType.TroubleDelete,
+      ],
       countRange: { min: 0, max: constant.ACTION_COUNT_MAX, integer: true },
     })
 
@@ -1068,6 +1359,7 @@ describe('webMcp tools', () => {
 
     const result = await getTool(tools, WebMcpToolName.UpdateCalculationSettings).execute(
       {
+        includeDetails: true,
         unitSettings: {
           plan: enums.PlanType.Logic,
           spConstraint: { vocal: 2, dance: 0, visual: 0 },
@@ -1204,7 +1496,10 @@ describe('webMcp tools', () => {
     let runtime = createPersistedRuntime(original)
     const tools = createWebMcpTools(() => runtime)
     const update = getTool(tools, WebMcpToolName.UpdateCalculationSettings)
-    const result = await update.execute({ scoreSettings: { hifLessonSplitSub: true } }, executionOptions)
+    const result = await update.execute(
+      { includeDetails: true, scoreSettings: { hifLessonSplitSub: true } },
+      executionOptions,
+    )
     expect(result).toMatchObject({
       applied: true,
       settings: {
@@ -1236,7 +1531,10 @@ describe('webMcp tools', () => {
       'sections.calculation.scoreSettings.scheduleSelections.2',
       enums.ActivityIdType.VoLesson,
     )
-    const restored = await update.execute({ scoreSettings: { hifLessonSplitSub: false } }, executionOptions)
+    const restored = await update.execute(
+      { includeDetails: true, scoreSettings: { hifLessonSplitSub: false } },
+      executionOptions,
+    )
     expect(restored).toMatchObject({
       applied: true,
       settings: {
@@ -1264,7 +1562,7 @@ describe('webMcp tools', () => {
     ]
     const base = { vocal: 5000, dance: 7000, visual: 9000 }
     const result = await getTool(tools, WebMcpToolName.UpdateCalculationSettings).execute(
-      { scoreSettings: { customParamBonusRows: rows } },
+      { includeDetails: true, scoreSettings: { customParamBonusRows: rows } },
       executionOptions,
     )
     expect(result).toMatchObject({ applied: true, settings: { scoreSettings: { parameterBonusBase: base } } })
@@ -1285,7 +1583,7 @@ describe('webMcp tools', () => {
     ).toEqual(expected)
     expect(calculateCardWithSettings(card, enums.UncapType.Four, loaded)).toEqual(expected)
     const toolScore = await getTool(tools, WebMcpToolName.GetSupportCardScore).execute(
-      { name: card.name, uncap: enums.UncapType.Four },
+      { includeDetails: true, name: card.name },
       executionOptions,
     )
     expect(toolScore).toMatchObject({
@@ -1313,6 +1611,7 @@ describe('webMcp tools', () => {
 
     const result = await getTool(tools, WebMcpToolName.UpdateCalculationSettings).execute(
       {
+        includeDetails: true,
         cardUncapAll: enums.UncapType.Two,
         cardUncaps: { [overrideCardName]: enums.UncapType.Four },
       },
@@ -1332,17 +1631,16 @@ describe('webMcp tools', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
     const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem')
 
-    // 有効条件を比較し、候補上限と実行不能なSP制約をエラーにする。
     try {
       const comparison = await getTool(tools, WebMcpToolName.CompareUnitOptimizations).execute(
         {
+          includeDetails: true,
           variants: [
             {
               label: 'フリー・固定・除外',
               patch: {
                 unitSettings: {
                   plan: enums.PlanType.Free,
-                  exhaustiveCandidateLimit: constant.CANDIDATE_LIMIT_MIN,
                   spConstraint: { vocal: 0, dance: 0, visual: 0 },
                   lockedCards: [cards[0].name],
                   excludedCardNames: [cards[6].name],
@@ -1355,16 +1653,30 @@ describe('webMcp tools', () => {
       )
 
       expect(comparison).toMatchObject({
-        variants: [{ label: 'フリー・固定・除外', valid: true, result: expect.anything() }],
+        variants: [
+          {
+            label: 'フリー・固定・除外',
+            valid: true,
+            result: {
+              members: expect.arrayContaining([
+                expect.objectContaining({
+                  score: expect.any(Number),
+                  effectiveScore: expect.any(Number),
+                  supportSynergy: expect.any(Number),
+                }),
+              ]),
+            },
+          },
+        ],
       })
       expect(setItemSpy).not.toHaveBeenCalled()
       expect(removeItemSpy).not.toHaveBeenCalled()
 
-      const invalidCandidateLimit = await getTool(tools, WebMcpToolName.CompareUnitOptimizations).execute(
-        { variants: [{ patch: { unitSettings: { exhaustiveCandidateLimit: constant.CANDIDATE_LIMIT_MIN - 1 } } }] },
+      const unknownSetting = await getTool(tools, WebMcpToolName.CompareUnitOptimizations).execute(
+        { variants: [{ patch: { unitSettings: { unknownOption: true } } }] },
         executionOptions,
       )
-      expect(invalidCandidateLimit).toMatchObject({
+      expect(unknownSetting).toMatchObject({
         variants: [{ valid: false, error: { error: { code: WebMcpErrorCode.InvalidInput } } }],
       })
 
@@ -1655,7 +1967,7 @@ describe('webMcp tools', () => {
     await tool.execute({ searchTerm: 'SSR', rarities: [enums.RarityType.SSR], sortReverse: true }, executionOptions)
     const before = runtime.applicationCommands!.filters.getSnapshot().value
 
-    const cleared = await tool.execute({ clearFilters: true }, executionOptions)
+    const cleared = await tool.execute({ clearFilters: true, includeDetails: true }, executionOptions)
     expect(cleared).toMatchObject({ applied: true, before, after: constant.DEFAULT_FILTER_STATE })
     expect(runtime.applicationCommands!.filters.getSnapshot().value).toEqual(constant.DEFAULT_FILTER_STATE)
     expect(runtime.setFilterState).toHaveBeenLastCalledWith(constant.DEFAULT_FILTER_STATE)
@@ -1673,7 +1985,7 @@ describe('webMcp tools', () => {
       WebMcpToolName.UpdateCardFilters,
     )
     await tool.execute({ rarities: [enums.RarityType.SSR], sortReverse: true }, executionOptions)
-    const updated = await tool.execute({ clearFilters, searchTerm: 'x' }, executionOptions)
+    const updated = await tool.execute({ clearFilters, searchTerm: 'x', includeDetails: true }, executionOptions)
     expect(updated).toMatchObject({
       applied: true,
       after: { searchTerm: 'x', rarities: clearFilters ? [] : [enums.RarityType.SSR], sortReverse: !clearFilters },
@@ -1706,7 +2018,9 @@ describe('webMcp tools', () => {
       { searchTerm: 'SSR', rarities: [enums.RarityType.SSR], sortReverse: true },
       executionOptions,
     )
-    expect(filterResult).toMatchObject({ applied: true, after: { searchTerm: 'SSR', sortReverse: true } })
+    expect(filterResult).toMatchObject({ applied: true, activeFilterCount: 2 })
+    expect(filterResult).not.toHaveProperty('before')
+    expect(filterResult).not.toHaveProperty('after')
     expect(runtime.setFilterState).toHaveBeenCalledWith(
       expect.objectContaining({ searchTerm: 'SSR', rarities: [enums.RarityType.SSR], sortReverse: true }),
     )
@@ -1716,6 +2030,7 @@ describe('webMcp tools', () => {
       executionOptions,
     )
     expect(preferenceResult).toMatchObject({ applied: true, after: { showMobileBottomNav: false } })
+    expect(preferenceResult).not.toHaveProperty('before')
 
     const undoResult = await getTool(tools, WebMcpToolName.UndoLastChange).execute(
       { confirmation: true },
@@ -1829,11 +2144,13 @@ describe('webMcp tools', () => {
 
     // export内容を編集してpreviewし、確認tokenで適用した後、Undoで元の保存値へ戻す。
     try {
-      const exportResult = await getTool(tools, WebMcpToolName.GetUserDataExport).execute(
-        { selectedKeys: [storageKey] },
-        executionOptions,
-      )
-      const exported = JSON.parse((exportResult as { json: string }).json)
+      const exportTool = getTool(tools, WebMcpToolName.GetUserDataExport)
+      const selectedKeys = [storageKey]
+      const overview = await exportTool.execute({ selectedKeys }, executionOptions)
+      const exportResult = await exportTool.execute({ selectedKeys, includeDetails: true }, executionOptions)
+      const { json } = exportResult as { json: string }
+      expect(overview).toEqual({ selectedKeys, bytes: getUtf8ByteLength(json) })
+      const exported = JSON.parse(json)
       exported.data[storageKey].searchTerm = 'after-import'
       const preview = await getTool(tools, WebMcpToolName.PreviewUserDataImport).execute(
         { json: JSON.stringify(exported), selectedKeys: [storageKey] },
@@ -1893,14 +2210,21 @@ describe('webMcp tools', () => {
     }
   })
 
-  it('公開ツール定義を実際の登録形式で合計32KiB・1ツール8KiB未満に保つ', () => {
+  it('公開ツール定義を実際の登録形式で合計28KiB・1ツール4KiB未満に保つ', () => {
     const tools = createWebMcpTools(createRuntime)
     const sizes = tools.map(getWebMcpToolUtf8Bytes)
-    // 実ブラウザの登録形式はschema objectなので32KiB、JSON文字列へ包む形式は変換分を見込み36KiBに収める。
+    // 実ブラウザの登録形式はschema objectなので28KiB、JSON文字列へ包む形式は変換分を見込み32KiBに収める。
     expect(getUtf8ByteLength('学マス')).toBeGreaterThan('学マス'.length)
     expect(getWebMcpManifestUtf8Bytes(tools)).toBeLessThan(WEB_MCP_MANIFEST_BUDGET_BYTES)
     expect(getStringSchemaManifestUtf8Bytes(tools)).toBeLessThan(WEB_MCP_STRING_SCHEMA_MANIFEST_BUDGET_BYTES)
     expect(Math.max(...sizes)).toBeLessThan(WEB_MCP_TOOL_BUDGET_BYTES)
+  })
+
+  it('公開した入力形式の参照先を同じツール内で解決できる', () => {
+    for (const { inputSchema } of createWebMcpManifest(createWebMcpTools(createRuntime))) {
+      const refs = JSON.stringify(inputSchema).matchAll(/"\$ref":"#\/([^"]+)"/g)
+      for (const [, path] of refs) expect(inputSchema).toHaveProperty(path.split('/'))
+    }
   })
 
   it('公開tool名とmanifest形状をスナップショットとして固定する', () => {

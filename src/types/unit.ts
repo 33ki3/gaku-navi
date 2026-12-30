@@ -53,8 +53,6 @@ export interface UnitSimulatorSettings {
   excludeContestPItems?: boolean
   /** 最適編成の自動候補から除外中のサポートを含めるか */
   ignoreCardExclusions?: boolean
-  /** 総当たり最適化の候補上位枚数（未設定時は既定値） */
-  exhaustiveCandidateLimit?: number
 }
 
 /**
@@ -91,6 +89,9 @@ export interface UnitMember {
   /** このサポートのパラメータボーナス%（Vo/Da/Vi 別） */
   paramBonusPercent: ParameterValues
 }
+
+/** 引数を省いたときは画面の選択を、指定したときは保存済みの編成を再採点する */
+export type EvaluateUnitCards = (members?: readonly UnitMember[]) => void
 
 /** 総当たり最適化の進捗 */
 export interface ExhaustiveProgress {

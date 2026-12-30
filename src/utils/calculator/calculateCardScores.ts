@@ -5,7 +5,7 @@
  * カード単体・全カードの計算入力を組み立てる
  */
 import * as constant from '../../constant'
-import * as data from '../../data'
+import * as data from '../../data/score'
 import type { CardScoreCalculationContext } from '../../types/calculation'
 import type {
   CardCalculationResult,
@@ -16,20 +16,24 @@ import type {
 } from '../../types/card'
 import type { UncapType } from '../../types/enums'
 import * as enums from '../../types/enums'
+import { isSameDomainValue } from '../domainRevision'
 import { mergeScheduleCounts, resolveScoreSettingsDifficulty } from '../scoreSettings'
-import { calculateCardParameter } from './calculateCard'
+import { type CardListEntry, type CardListScores, prepareCardListWasm } from './cardListWasm'
 import { resolveParameterBonusRows } from './parameterBonus'
+
+/** 採点時に参照するサポート名ごとの凸数 */
+type CardUncaps = Readonly<Record<string, UncapType>>
 
 /** 全カードのスコア計算へ渡す入力 */
 interface CardScoreCalculationInput {
   /** ユーザー追加分を含む全サポート */
   allCards: readonly SupportCard[]
-  /** サポート名からカードを探す表 */
-  cardByName: ReadonlyMap<string, SupportCard>
+  /** 既存の計算入力との互換用。採点順はallCardsから決める */
+  cardByName?: ReadonlyMap<string, SupportCard>
   /** 現在の点数設定 */
   scoreSettings: ScoreSettings
   /** サポート名 → 凸数 */
-  cardUncaps: Readonly<Record<string, UncapType>>
+  cardUncaps: CardUncaps
   /** サポート名 → 回数調整 */
   cardCountCustom?: CardCountCustom
   /** 点数設定から導出済みの共有入力。省略時は点数設定から作る */
@@ -100,137 +104,63 @@ export function calculateCardWithSettings(
 ): CardCalculationResult | undefined {
   if (!context.hasAnyAction && !context.hasAnyBonus) return undefined
 
-  return calculateCardParameter(
-    card,
-    uncap,
-    context.effectiveCounts,
-    {},
-    context.parameterBonusRows,
-    scoreSettings.includeSelfTrigger,
-    scoreSettings.includePItem,
-    custom?.selfTrigger,
-    custom?.pItemCount,
-  )
+  return prepareCardListWasm([card], [{ card, uncap, custom }], scoreSettings, context).getCardResult(card.name)
 }
 
 /**
- * 設定とカード一覧が変わらない間に再利用する既定凸の計算結果を作る
+ * 点数設定が同じ間はカードごとに直近の点数だけを保持する
  *
- * @param allCards - ユーザー追加分を含む全サポート
- * @param scoreSettings - 現在の点数設定
- * @param context - 点数設定から導出済みの共有入力
- * @returns サポート名から既定凸の計算結果を探す表
+ * @param allCards - ユーザー定義分を含む全カード
+ * @param scoreSettings - 自己発動・Pアイテム・凸数固定の設定
+ * @param context - 共通の行動回数と上昇機会
+ * @returns 一覧作成時と凸数・回数調整の変更時に使う採点処理
  */
-export function calculateBaseCardResults(
+export function createCardListScorer(
   allCards: readonly SupportCard[],
   scoreSettings: ScoreSettings,
-  context: CardScoreCalculationContext = createCardScoreCalculationContext(scoreSettings),
-): Map<string, CardCalculationResult> {
-  const results = new Map<string, CardCalculationResult>()
-  if (!context.hasAnyAction && !context.hasAnyBonus) return results
-
-  for (const card of allCards) {
-    const result = calculateCardWithSettings(card, constant.DEFAULT_UNCAP, scoreSettings, undefined, context)
-    if (result) results.set(card.name, result)
-  }
-  return results
+  context: CardScoreCalculationContext,
+) {
+  const cache: CardListEntry[] = []
+  return (cardUncaps: CardUncaps, custom?: CardCountCustom) =>
+    prepareCardScores({ allCards, scoreSettings, cardUncaps, cardCountCustom: custom }, context, cache)
 }
 
-/**
- * 全サポートのスコアを計算する
- *
- * まず共通の条件で全カードを計算し、凸数や回数調整が指定されたカードだけを
- * その条件で計算し直す。指定がないカードも一覧では0点として扱う
- *
- * @param input - カード、設定、凸数、回数調整
- * @returns カードごとの計算結果と合計スコア
- */
-export function calculateCardScores({
-  allCards,
-  cardByName,
-  scoreSettings,
-  cardUncaps,
-  cardCountCustom = {},
-  calculationContext,
-  baseResults: suppliedBaseResults,
-}: CardScoreCalculationInput): CardScoreCalculationOutput {
-  const context = calculationContext ?? createCardScoreCalculationContext(scoreSettings)
-  if (!context.hasAnyAction && !context.hasAnyBonus) {
-    return { cardResults: new Map(), cardScores: new Map(allCards.map((card) => [card.name, 0])) }
-  }
-
-  const baseResults = suppliedBaseResults
-    ? new Map(suppliedBaseResults)
-    : calculateBaseCardResults(allCards, scoreSettings, context)
-
-  // 4凸固定モードでは凸数を見ず、回数調整だけを適用する
-  const fixedUncapEntries = scoreSettings.useFixedUncap
-    ? []
-    : Object.entries(cardUncaps).filter(
-        ([, uncap]) => uncap !== constant.DEFAULT_UNCAP && uncap !== enums.UncapType.NotOwned,
-      )
-  const hasNotOwned =
-    !scoreSettings.useFixedUncap && Object.values(cardUncaps).some((u) => u === enums.UncapType.NotOwned)
-  const hasCountCustom = Object.keys(cardCountCustom).length > 0
-
-  // 特別な凸数・未所持・回数調整がなければ、基準結果をそのまま一覧へ返す
-  if (fixedUncapEntries.length === 0 && !hasNotOwned && !hasCountCustom) {
-    return { cardResults: baseResults, cardScores: createCardScores(allCards, baseResults) }
-  }
-
-  // 指定があるカードだけを再計算し、不要な計算を増やさない
-  const cardResults = new Map(baseResults)
-
-  // 未所持サポートは結果から除外する
-  if (!scoreSettings.useFixedUncap) {
-    for (const [cardName, uncap] of Object.entries(cardUncaps)) {
-      if (uncap === enums.UncapType.NotOwned) cardResults.delete(cardName)
+/** 未所持は一覧に0点で残し、採点と内訳の対象から外す */
+function prepareCardScores(
+  input: CardScoreCalculationInput,
+  context: CardScoreCalculationContext,
+  cache?: CardListEntry[],
+): CardListScores {
+  const { allCards, scoreSettings, cardUncaps, cardCountCustom, baseResults } = input
+  const entries: CardListEntry[] = []
+  if (context.hasAnyAction || context.hasAnyBonus) {
+    for (let i = 0; i < allCards.length; i++) {
+      const card = allCards[i]
+      const uncap =
+        scoreSettings.useFixedUncap || !Object.hasOwn(cardUncaps, card.name)
+          ? constant.DEFAULT_UNCAP
+          : cardUncaps[card.name]
+      if (uncap === enums.UncapType.NotOwned) continue
+      const custom =
+        cardCountCustom && Object.hasOwn(cardCountCustom, card.name) ? cardCountCustom[card.name] : undefined
+      // カードや条件を変更したら行を差し替える。以前の一覧で遅れて開いた内訳にも元の条件を残す
+      const last = cache?.[i]
+      if (last?.card === card && last.uncap === uncap && isSameDomainValue(last.custom, custom)) entries.push(last)
+      else {
+        const entry = { card, uncap, custom, total: undefined }
+        if (cache) cache[i] = entry
+        entries.push(entry)
+      }
     }
   }
-
-  // 凸数変更サポートを再計算する
-  for (const [cardName, uncap] of fixedUncapEntries) {
-    const card = cardByName.get(cardName)
-    if (!card) continue
-    const result = calculateCardWithSettings(card, uncap, scoreSettings, cardCountCustom[cardName], context)
-    if (result) cardResults.set(cardName, result)
-  }
-
-  // 回数調整だけのサポート（凸数は既定値）を再計算する
-  const alreadyRecalculated = new Set(fixedUncapEntries.map(([name]) => name))
-  for (const cardName of Object.keys(cardCountCustom)) {
-    if (alreadyRecalculated.has(cardName)) continue
-    const card = cardByName.get(cardName)
-    if (!card) continue
-    if (!scoreSettings.useFixedUncap && cardUncaps[cardName] === enums.UncapType.NotOwned) continue
-    const result = calculateCardWithSettings(
-      card,
-      constant.DEFAULT_UNCAP,
-      scoreSettings,
-      cardCountCustom[cardName],
-      context,
-    )
-    if (result) cardResults.set(cardName, result)
-  }
-
-  return { cardResults, cardScores: createCardScores(allCards, cardResults) }
+  return prepareCardListWasm(allCards, entries, scoreSettings, context, cache !== undefined, baseResults)
 }
 
-/**
- * 全カードの計算結果から、一覧表示・並び替え用の合計スコアを作る
- *
- * 計算結果がないカードも0点として一覧へ含め、カード一覧で全カードを
- * 同じように扱えるようにする
- *
- * @param allCards - 表示対象の全サポート
- * @param cardResults - サポート名から計算結果を探す表
- * @returns サポート名から合計スコアを探す表
- */
-function createCardScores(allCards: readonly SupportCard[], cardResults: ReadonlyMap<string, CardCalculationResult>) {
-  const cardScores = new Map<string, number>()
-  for (const card of allCards) {
-    const result = cardResults.get(card.name)
-    cardScores.set(card.name, result ? result.totalIncrease : 0)
-  }
-  return cardScores
+/** 比較計算で合計点と内訳が必要な場合は、実際の凸数・回数調整を反映して一度に取得する */
+export function calculateCardScores(input: CardScoreCalculationInput): CardScoreCalculationOutput {
+  const scores = prepareCardScores(
+    input,
+    input.calculationContext ?? createCardScoreCalculationContext(input.scoreSettings),
+  )
+  return { cardScores: scores.cardScores, cardResults: scores.getCardResults() }
 }

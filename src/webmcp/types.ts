@@ -15,8 +15,8 @@ import type { calculateAchievementSummary } from '../application/query/achieveme
 import type { AchievementCalculatorProgress } from '../types/achievementCalculator'
 import type { AppPreferences, PersistedFilterState } from '../types/app'
 import type { DomainStateSnapshot } from '../types/application'
-import type { CalculationSnapshot } from '../types/calculation'
-import type { SupportCard } from '../types/card'
+import type { CalculationSnapshot, CalculationSnapshotInput } from '../types/calculation'
+import type { ActionCounts, CardCalculationResult, SupportCard } from '../types/card'
 import type {
   AbilityKeywordType,
   AbilityNameKeyType,
@@ -94,7 +94,7 @@ export interface WebMcpCardSummary {
 }
 
 /** 詳細取得で返すアビリティの公開項目 */
-export interface WebMcpAbilityDetail {
+interface WebMcpAbilityDetail {
   /** アビリティ名を表示するためのキー */
   name_key: AbilityNameKeyType
   /** 凸数や条件ごとのアビリティ値 */
@@ -199,8 +199,8 @@ export interface WebMcpScoreResult {
   score: number
   /** 計算対象として有効だったか */
   calculated: boolean
-  /** 計算できた場合の内訳。対象外ならnull */
-  breakdown: WebMcpScoreBreakdown | null
+  /** 詳細指定時の内訳。採点対象外ならnull */
+  breakdown?: WebMcpScoreBreakdown | null
 }
 
 /** 点数設定のWebMCP公開形式 */
@@ -283,8 +283,6 @@ export interface WebMcpUnitSettings {
   excludeContestPItems?: boolean
   /** カード除外設定を最適化で無視するか */
   ignoreCardExclusions?: boolean
-  /** 総当たりで評価する候補枚数の上限 */
-  exhaustiveCandidateLimit?: number
 }
 
 /** 最適編成結果として公開する1枚分の概要 */
@@ -295,12 +293,14 @@ export interface WebMcpUnitMemberSummary {
   uncap: UncapType
   /** レンタル枠か */
   isRental: boolean
-  /** このサポートの点数 */
-  score: number
+  /** サポート単体の点数 */
+  score?: number
+  /** サポート間連携を含む編成画面の表示点数 */
+  effectiveScore: number
   /** サポート間連携で増えた点数 */
-  supportSynergy: number
+  supportSynergy?: number
   /** このサポートのパラメータボーナス% */
-  paramBonusPercent: WebMcpParameterValues
+  paramBonusPercent?: WebMcpParameterValues
 }
 
 /** 最適編成結果として公開する比較用の概要 */
@@ -308,13 +308,13 @@ export interface WebMcpUnitResultSummary {
   /** 6枚の合計点数 */
   totalScore: number
   /** サポートを含めたパラメータボーナス% */
-  totalParamBonusPercent: WebMcpParameterValues
+  totalParamBonusPercent?: WebMcpParameterValues
   /** パラメータボーナスの実数値 */
-  parameterBonus: WebMcpParameterValues
+  parameterBonus?: WebMcpParameterValues
   /** パラメータボーナスの基礎値 */
-  parameterBonusBase: WebMcpParameterValues
+  parameterBonusBase?: WebMcpParameterValues
   /** サポート外パラメータボーナス% */
-  outsideParamBonusPercent: WebMcpParameterValues
+  outsideParamBonusPercent?: WebMcpParameterValues
   /** 選出された6枚の概要 */
   members: WebMcpUnitMemberSummary[]
 }
@@ -493,20 +493,32 @@ export interface WebMcpToolAnnotations {
   consequentialHint?: boolean
 }
 
-/** AIエージェントへ公開する1つのページツール */
-export interface WebMcpToolDefinition {
+/** 入力形式や実行方法によらずツール一覧で共有する情報 */
+interface WebMcpToolMetadata {
   /** ModelContextへ登録する一意なツール名 */
   name: WebMcpToolNameType
   /** ツール一覧へ表示する人間向けタイトル */
   title: string
   /** 入力方法・副作用・返却内容を説明するツール概要 */
   description: string
-  /** 外部入力の項目・型・制約を定義する検証規則 */
-  inputSchema: Record<string, unknown>
   /** ツールの読み取り専用・外部データ・影響範囲を示す注釈 */
   annotations?: WebMcpToolAnnotations
+}
+
+/** AIエージェントへ公開する1つのページツール */
+export interface WebMcpToolDefinition extends WebMcpToolMetadata {
+  /** 外部入力の項目・型・制約を定義する検証規則 */
+  inputSchema: Record<string, unknown>
   /** 入力を受け取り、読み取り結果または保存結果を返す実行関数 */
   execute: (input: Record<string, unknown>, options?: WebMcpToolExecuteOptions) => unknown | Promise<unknown>
+}
+
+/** withOptionalDetails が要約と詳細を切り替えるツールの定義 */
+export interface WebMcpDetailToolDefinition extends WebMcpToolMetadata {
+  /** includeDetails を追加するため、入力項目の定義を必須にする */
+  inputSchema: Record<string, unknown> & { properties: Record<string, unknown> }
+  /** 詳細指定を保存対象の入力と分けて受け取る */
+  execute: (input: Record<string, unknown>, includeDetails: boolean, options?: WebMcpToolExecuteOptions) => unknown
 }
 
 /** WebMCPのModelContextで利用する登録オプション */
@@ -519,6 +531,8 @@ interface WebMcpRegisterToolOptions {
 
 /** WebMCPのModelContextで今回利用するAPI */
 interface WebMcpModelContext {
+  /** 非同期でツールを準備中であることを、対応ブラウザへ知らせる */
+  waitForToolsUntil?(ready: Promise<void>): void
   /**
    * 1件のツールを現在のページへ登録するAPI
    *
@@ -622,6 +636,14 @@ export interface WebMcpRuntime {
   getCardByName: () => ReadonlyMap<string, SupportCard>
   /** 点数・編成・凸数・回数調整をコピーした計算条件を取得する */
   getCalculationSnapshot: () => CalculationSnapshot
+  /** 画面に反映済みの不変な計算入力。同期の読み取りと比較中の変更確認に使う */
+  getCalculationInput?: () => CalculationSnapshotInput
+  /** 現在のカード一覧で採点した内訳を取得する。未所持や採点対象外はundefined */
+  getCardResult: (name: string) => CardCalculationResult | undefined
+  /** 一覧で採点済みの合計点。表示上の0点には未所持も含む */
+  cardScores?: ReadonlyMap<string, number>
+  /** 画面でスケジュールの選択を反映したアクション回数 */
+  effectiveCounts: ActionCounts
   /** 一覧の絞り込み・並び替え状態を取得する */
   getFilterState: () => PersistedFilterState
   /** アプリ表示設定を取得する */

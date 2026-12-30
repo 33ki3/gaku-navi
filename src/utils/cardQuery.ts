@@ -53,13 +53,11 @@ export function hasAbilityKeyword(
   keyword: enums.AbilityKeywordType,
   scoreRelevantOnly = false,
 ): boolean {
-  const triggers = data.AbilityKeywordMap.get(keyword)?.triggers ?? []
-  const triggerSet = new Set(triggers)
-  return card.abilities.some((a) => {
-    if (!triggerSet.has(a.trigger_key)) return false
-    if (scoreRelevantOnly && a.skip_calculation) return false
-    return true
-  })
+  const triggers = data.AbilityKeywordMap.get(keyword)?.triggers
+  return (
+    !!triggers &&
+    card.abilities.some((a) => (!scoreRelevantOnly || !a.skip_calculation) && triggers.includes(a.trigger_key))
+  )
 }
 
 /**

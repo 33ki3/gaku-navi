@@ -6,6 +6,44 @@ import { useCommandStatePort } from '../../hooks/useCommandStatePort'
 import { ApplicationDomain } from '../../types/application'
 
 describe('useCommandStatePort', () => {
+  it('描画前に2件保存した場合も、更新前と途中の描画では最新の確定値を戻さない', async () => {
+    const { result, rerender } = renderHook(
+      (value: { count: number }) => useCommandStatePort(ApplicationDomain.Calculation, value, () => {}),
+      { initialProps: { count: 0 } },
+    )
+    await result.current.commit({ count: 1 })
+    await result.current.commit({ count: 2 })
+    const latest = result.current.getSnapshot()
+    const synchronized = result.current.waitForRevision?.(latest.revision, 100)
+    for (const count of [0, 1, 2]) {
+      rerender({ count })
+      expect(result.current.getSnapshot()).toBe(latest)
+    }
+    expect(await synchronized).toBe(true)
+    rerender({ count: 3 })
+    expect(result.current.getSnapshot().value.count).toBe(3)
+  })
+
+  it.each([true, false])('描画前に元の値へ戻すときも確定値を優先する（公開失敗 %s）', async (fail) => {
+    const { result, rerender } = renderHook(
+      (value: { count: number }) =>
+        useCommandStatePort(ApplicationDomain.Calculation, value, (next) => {
+          if (fail && next.count === 0) throw new Error('公開失敗')
+        }),
+      { initialProps: { count: 0 } },
+    )
+    expect((await result.current.commit({ count: 1 })).ok).toBe(true)
+    expect((await result.current.commit({ count: 0 })).ok).toBe(!fail)
+    const latest = result.current.getSnapshot()
+    const synchronized = result.current.waitForRevision?.(latest.revision, 100)
+    expect(latest.value.count).toBe(fail ? 1 : 0)
+    for (const count of fail ? [0, 1] : [1, 0]) {
+      rerender({ count })
+      expect(result.current.getSnapshot()).toBe(latest)
+    }
+    expect(await synchronized).toBe(true)
+  })
+
   it('Reactへ反映されたrevisionだけを同期完了として返す', async () => {
     const { result } = renderHook(() => {
       const [value, setValue] = useState({ count: 0 })

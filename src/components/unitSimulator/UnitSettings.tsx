@@ -3,7 +3,7 @@
  *
  * 各設定領域の表示と更新処理は、責務別の小さなコンポーネントへ委譲する。
  */
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as enums from '../../types/enums'
 import type { UnitSimulatorSettings } from '../../types/unit'
@@ -32,7 +32,7 @@ interface UnitSettingsProps {
  * @param props - 最適編成設定、変更処理、解決済み上限値
  * @returns 最適編成の編成設定フォーム
  */
-export default function UnitSettings({
+export default memo(function UnitSettings({
   settings,
   onChange,
   resolvedParamCap,
@@ -51,7 +51,7 @@ export default function UnitSettings({
       {/* 初期パラメータとボーナス率 */}
       <UnitParameterInputs settings={settings} onChange={onChange} />
       <section className="border-t border-slate-200 pt-4">
-        {/* 除外設定・ロック統合・候補数などのオプション */}
+        {/* 除外設定・ロック統合・パラメータ上限のオプション */}
         <CollapsibleSection
           title={t('unit.settings.options')}
           isOpen={isOptionsOpen}
@@ -71,4 +71,4 @@ export default function UnitSettings({
       </section>
     </div>
   )
-}
+})

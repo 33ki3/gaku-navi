@@ -5,6 +5,7 @@
  * 現在の条件が変わった場合は古い結果として返す
  */
 import * as constant from '../../constant'
+import * as data from '../../data/card/cards'
 import {
   ApplicationDomain,
   ApplicationOperationStatus,
@@ -17,13 +18,14 @@ import type {
   CalculationRevision,
   CalculationSnapshot,
   CalculationSnapshotEnvelope,
+  CalculationSnapshotInput,
   CalculationVariantPatch,
 } from '../../types/calculation'
 import type { CardCalculationResult, SupportCard } from '../../types/card'
 import * as enums from '../../types/enums'
 import { applyCalculationVariant, createCalculationSnapshot } from '../../utils/calculationSnapshot'
 import { calculateCardWithSettings } from '../../utils/calculator/calculateCardScores'
-import { createDomainDigest } from '../../utils/domainRevision'
+import { createDomainDigest, isSameDomainValue } from '../../utils/domainRevision'
 
 /** 計算問い合わせの終了状態 */
 export type CalculationQueryStatus = Exclude<
@@ -49,8 +51,8 @@ export interface CalculationQueryRunOptions {
   signal?: AbortSignal
 }
 
-/** カード点数比較の1条件 */
-export interface CalculationCardVariant {
+/** カード点数と最適編成の比較に使う1条件 */
+export interface CalculationVariant {
   /** 結果へ表示する任意のラベル */
   label?: string
   /** 基準条件へ適用する一時差分 */
@@ -119,12 +121,11 @@ interface CalculationQuery {
    */
   compareCardScores(
     cardName: string,
-    variants: readonly CalculationCardVariant[],
+    variants: readonly CalculationVariant[],
     options?: CalculationQueryRunOptions,
   ): CalculationCardComparisonResult
 }
 
-/** 問い合わせの基準条件として受け取れる計算条件 */
 /**
  * 計算条件を問い合わせ開始時点の基準条件へ固定する
  *
@@ -213,7 +214,7 @@ export function createCalculationQuery(
    */
   const compareCardScores = (
     cardName: string,
-    variants: readonly CalculationCardVariant[],
+    variants: readonly CalculationVariant[],
     runOptions: CalculationQueryRunOptions = {},
   ): CalculationCardComparisonResult => {
     // 計算開始時点の状態と対象カードを一度だけ確定する
@@ -286,16 +287,63 @@ export function createCalculationDigest(snapshot: CalculationSnapshot): DomainDi
 }
 
 /**
+ * 固定凸とカード別の所持状態から、実際の採点に使う凸数を求める
+ *
+ * @param snapshot - 比較に使う計算条件
+ * @param card - 採点するサポート
+ * @returns 未所持を含め、計算と外部表示に共通の凸数
+ */
+export function getSnapshotUncap(snapshot: CalculationSnapshotInput, card: SupportCard): enums.UncapType {
+  return snapshot.scoreSettings.useFixedUncap
+    ? constant.DEFAULT_UNCAP
+    : (snapshot.cardUncaps[card.name] ?? constant.DEFAULT_UNCAP)
+}
+
+/**
  * 計算条件からカード1枚分の計算結果を作る
  *
  * @param snapshot - 点数計算に使う条件
  * @param card - 計算対象のカード
  * @returns カードの計算結果、対象外ならnull
  */
-function calculateCardForSnapshot(snapshot: CalculationSnapshot, card: SupportCard): CardCalculationResult | null {
-  const uncap = snapshot.scoreSettings.useFixedUncap
-    ? constant.DEFAULT_UNCAP
-    : (snapshot.cardUncaps[card.name] ?? constant.DEFAULT_UNCAP)
+export function calculateCardForSnapshot(
+  snapshot: CalculationSnapshot,
+  card: SupportCard,
+): CardCalculationResult | null {
+  const uncap = getSnapshotUncap(snapshot, card)
   if (!snapshot.scoreSettings.useFixedUncap && uncap === enums.UncapType.NotOwned) return null
   return calculateCardWithSettings(card, uncap, snapshot.scoreSettings, snapshot.cardCountCustom[card.name]) ?? null
+}
+
+/**
+ * 比較の実行中だけ使う変更検出の設定を作る。組み込みカードは同じ位置にある間だけ内容の再変換を省く
+ *
+ * @param baseline - 問い合わせ開始時の条件
+ * @param current - 最新の計算条件を返す関数
+ * @param getInputKey - 計算入力が置き換わるたびに変わる参照。提供されなければ毎回内容を照合する
+ * @returns 比較開始時の印と最新の印を求める関数
+ */
+export function createComparisonOptions(
+  baseline: CalculationSnapshot,
+  current: () => CalculationSnapshot,
+  getInputKey?: () => object,
+): CalculationQueryFactoryOptions {
+  const fixed = data.AllCards.slice()
+  const digest = ({ allCards, cardByName, ...settings }: CalculationSnapshot) => {
+    // 組み込み分は先頭に同じ順で並ぶ。並べ替えや差し替えがあれば全件、通常はユーザー定義分を照合する
+    const matches = fixed.length <= allCards.length && fixed.every((card, i) => isSameDomainValue(card, allCards[i]))
+    return createDomainDigest({
+      ...settings,
+      cardNames: [...cardByName.keys()].sort(),
+      ...(matches ? { userCards: allCards.slice(fixed.length) } : { allCards }),
+    })
+  }
+  // 画面の入力は不変なので、同じ参照なら比較条件ごとの複製・再計算は不要。
+  // 再読込などで参照だけが変わった場合は、内容が同じなら比較を続行する。
+  const inputKey = getInputKey?.()
+  const initialDigest = digest(baseline)
+  return {
+    digest: initialDigest,
+    getCurrentDigest: () => (getInputKey && getInputKey() === inputKey ? initialDigest : digest(current())),
+  }
 }

@@ -19,7 +19,7 @@ export function createUndoTools(context: WebMcpToolFactoryContext): WebMcpToolDe
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Confirmation]: { const: true, description: i18n.t('webmcp.schema.undo_confirmation') },
+          [WebMcpSchemaField.Confirmation]: { const: true },
         },
         required: [WebMcpSchemaField.Confirmation],
         additionalProperties: false,

@@ -19,6 +19,8 @@ import type {
 
 /** 一覧の絞り込み・並び替え状態と操作関数の型 */
 export interface FilterState {
+  /** 画面の選択をコマンドと保存処理が使う配列に変換した値 */
+  draftState: PersistedFilterState
   /** テキスト検索のキーワード */
   searchTerm: string
   setSearchTerm: (term: string) => void

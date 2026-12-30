@@ -43,7 +43,7 @@ export default function FilterSortModal({
   onTabChange,
 }: FilterSortModalProps) {
   const { t } = useTranslation()
-  const activeFilterCount = getActiveFilterCount(filters)
+  const activeFilterCount = getActiveFilterCount(filters.draftState)
 
   return (
     <ModalOverlay

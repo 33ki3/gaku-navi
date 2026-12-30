@@ -13,7 +13,8 @@ import * as data from '../../data'
 import { useAccordionState } from '../../hooks'
 import type { CardCalculationResult, CardCustomData, SupportCard } from '../../types/card'
 import * as enums from '../../types/enums'
-import { getProvidedActions } from '../../utils/supportSynergy'
+import { getProvidedActionsWasm } from '../../utils/calculator/cardScoringWasm'
+import { getPItemBoostAction } from '../../utils/pItemResolver'
 import CloseButton from '../ui/CloseButton'
 import CollapsibleSection from '../ui/CollapsibleSection'
 import { HelpTooltip } from '../ui/HelpTooltip'
@@ -71,11 +72,10 @@ export default function ScoreDetailModal({
     Object.keys(countCustom.selfTrigger ?? {}).length > 0 || Object.keys(countCustom.pItemCount ?? {}).length > 0
 
   // 回数調整の対象項目があるかどうか（なければセクション自体を非表示）
-  const hasCountItems = useMemo(() => {
-    if (Object.keys(getProvidedActions(card)).length > 0) return true
-    if (card.p_item?.boost && data.TriggerActionMap[card.p_item.boost.trigger_key]) return true
-    return false
-  }, [card])
+  const hasCountItems = useMemo(
+    () => getPItemBoostAction(card.p_item?.boost) !== undefined || Object.keys(getProvidedActionsWasm(card)).length > 0,
+    [card],
+  )
 
   /** 自動カウント変更ハンドラ */
   const handleSelfTriggerChange = useCallback(

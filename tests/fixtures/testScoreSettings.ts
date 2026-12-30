@@ -29,8 +29,8 @@ export interface TestOptimizerScenarioInput extends Record<string, unknown> {
   scoreSettings: Partial<ScoreSettings>
 }
 
-/** 最適編成の比較条件として上書きできる設定。候補上限はJSONの値を使う */
-type TestOptimizerScenarioOverrides = Omit<Partial<UnitSimulatorSettings>, 'exhaustiveCandidateLimit'> & {
+/** 編成条件と点数設定のうち、シナリオごとに上書きする項目 */
+type TestOptimizerScenarioOverrides = Partial<UnitSimulatorSettings> & {
   scoreSettings?: Partial<ScoreSettings>
 }
 

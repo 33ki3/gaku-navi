@@ -24,9 +24,3 @@ export interface OptimizeInput {
   /** 最適編成から除外するサポート名 */
   excludedCardNames: readonly string[]
 }
-
-/** 設定と回数調整から最適編成の実行入力を作る関数 */
-export type BuildUnitRuntimeInput = (
-  settings: UnitSimulatorSettings,
-  customCardCount?: CardCountCustom,
-) => OptimizeInput

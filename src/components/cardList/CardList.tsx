@@ -113,7 +113,7 @@ export default memo(function CardList({
               {rowCards.map((card) => {
                 const score = cardScores.get(card.name)!
                 const uncap = getCardUncap(card.name)
-                const abilityBadges = abilityBadgeMap.get(card.name) ?? []
+                const abilityBadges = abilityBadgeMap.get(card.name)
                 return (
                   <CardListItem
                     key={card.name}

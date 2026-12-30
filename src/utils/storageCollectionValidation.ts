@@ -3,12 +3,12 @@
  *
  * 単純なオブジェクト判定ではなく、キーと値の組み合わせまで確認する
  */
-import * as data from '../data'
+import * as data from '../data/score'
 import type { PersistedFilterState } from '../types/app'
 import type { ScenarioScheduleSelections } from '../types/calculation'
 import type { CardCountCustom, CardCustomData } from '../types/card'
 import * as enums from '../types/enums'
-import { isActionCountRecord, isActionId, isEnumArray, isScheduleSelectionRecord } from './domainValueValidation'
+import { isActionCountRecord, isEnumArray, isScheduleSelectionRecord } from './domainValueValidation'
 import { isEnumValue, isOptional, isRecord } from './valueValidation'
 
 /**
@@ -104,7 +104,6 @@ export function sanitizeCardCountCustom(value: unknown): CardCountCustom {
   // 保存値をそのまま信頼せず、計算・フォームで扱える安全な部分だけを取り出す
   if (!isRecord(value)) return {}
 
-  const visibleActionIds = new Set(data.ActionCategoryList.map(({ id }) => id))
   const sanitized: CardCountCustom = {}
   for (const [cardName, rawCustom] of Object.entries(value)) {
     // 1カード分の不正値をスキップして、他カードの有効な設定は保持する
@@ -114,9 +113,7 @@ export function sanitizeCardCountCustom(value: unknown): CardCountCustom {
     if (isActionCountRecord(rawCustom.selfTrigger)) {
       // 自動カウントは点数設定画面に表示されるアクションだけを残す
       const selfTrigger = Object.fromEntries(
-        Object.entries(rawCustom.selfTrigger).filter(
-          ([actionId]) => isActionId(actionId) && visibleActionIds.has(actionId),
-        ),
+        Object.entries(rawCustom.selfTrigger).filter(([actionId]) => data.isVisibleScoreActionId(actionId)),
       )
       if (Object.keys(selfTrigger).length > 0) entry.selfTrigger = selfTrigger
     }

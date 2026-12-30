@@ -3,6 +3,7 @@
  * パネルのレイアウトや設定アコーディオンは親へ任せ、計算に直接関係する
  * 表示だけをまとめる
  */
+import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as constant from '../../constant'
 import type { CardCountCustomState } from '../../hooks/useCardCountCustom'
@@ -23,8 +24,6 @@ interface UnitOptimizationState {
   setSettings: (settings: UnitSimulatorSettings) => void
   /** 最適編成を計算する関数 */
   optimizeRemaining: () => void
-  /** 計算を中止する関数 */
-  cancelOptimize: () => void
   /** 計算中か */
   isCalculating: boolean
   /** 現在の計算結果 */
@@ -78,7 +77,7 @@ export function UnitOptimizationSection({
   allCardByName,
 }: UnitOptimizationSectionProps) {
   const { t } = useTranslation()
-  const { settings } = simulator
+  const { settings, setSettings } = simulator
   // 結果がある間は結果領域を残し、手動変更直後の高さ変化とスクロール跳ねを防ぐ
   const showManualEditor = simulator.result === null
   const showResult = simulator.result !== null
@@ -93,23 +92,29 @@ export function UnitOptimizationSection({
   }
 
   // 通常枠とレンタル枠それぞれの固定状態を切り替える
-  const toggleLock = (cardName: string) => {
-    const lockedCards = settings.lockedCards.includes(cardName)
-      ? settings.lockedCards.filter((name) => name !== cardName)
-      : [...settings.lockedCards, cardName]
-    simulator.setSettings({ ...settings, lockedCards })
-  }
+  const toggleLock = useCallback(
+    (cardName: string) => {
+      const lockedCards = settings.lockedCards.includes(cardName)
+        ? settings.lockedCards.filter((name) => name !== cardName)
+        : [...settings.lockedCards, cardName]
+      setSettings({ ...settings, lockedCards })
+    },
+    [settings, setSettings],
+  )
 
   // カードをスロットから外し、関連する固定状態も解除する
-  const removeCard = (cardName: string) => {
-    const isRentalCard = settings.rentalCardName === cardName
-    simulator.setSettings({
-      ...settings,
-      selectedCards: getUnitSlotCards(settings).map((name) => (name === cardName ? null : name)),
-      lockedCards: settings.lockedCards.filter((name) => name !== cardName),
-      rentalCardName: isRentalCard ? null : settings.rentalCardName,
-    })
-  }
+  const removeCard = useCallback(
+    (cardName: string) => {
+      const isRentalCard = settings.rentalCardName === cardName
+      setSettings({
+        ...settings,
+        selectedCards: getUnitSlotCards(settings).map((name) => (name === cardName ? null : name)),
+        lockedCards: settings.lockedCards.filter((name) => name !== cardName),
+        rentalCardName: isRentalCard ? null : settings.rentalCardName,
+      })
+    },
+    [settings, setSettings],
+  )
 
   const lockedCards = settings.lockedCards
   const difficulty = scoreSettings.difficulty ?? enums.DifficultyType.None
@@ -128,7 +133,6 @@ export function UnitOptimizationSection({
             isCalculating={simulator.isCalculating}
             exhaustiveProgress={simulator.exhaustiveProgress}
             onOptimize={optimize}
-            onCancel={simulator.cancelOptimize}
           />
         </div>
         {/* スケジュール不足は計算前に警告し、設定へ戻る判断材料を示す */}

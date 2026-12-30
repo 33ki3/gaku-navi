@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState } from 'react'
 
 import type { CardCountCustom, ScoreSettings, SupportCard } from '../types/card'
 import type { UncapType } from '../types/enums'
-import type { ExhaustiveProgress, UnitResult, UnitSimulatorSettings } from '../types/unit'
+import type { EvaluateUnitCards, ExhaustiveProgress, UnitResult, UnitSimulatorSettings } from '../types/unit'
 import type { OptimizeInput } from '../types/unitOptimizer'
 import { getUnitSlotCards } from '../utils/unitCardSelection'
 import { loadUnitResult, saveUnitResult } from '../utils/unitResultStorage'
@@ -20,11 +20,10 @@ import type { UnitSimulatorSettingsState } from './useUnitSimulatorSettingsState
 interface UseUnitSimulatorReturn {
   settings: UnitSimulatorSettings
   setSettings: (next: UnitSimulatorSettings) => void
-  calculate: () => void
   optimizeRemaining: () => void
   cancelOptimize: () => void
-  recalculateScores: (custom?: CardCountCustom) => void
-  evaluateCurrentCards: () => void
+  input: OptimizeInput
+  evaluateCards: EvaluateUnitCards
   isCalculating: boolean
   result: UnitResult | null
   hasCalculated: boolean
@@ -57,63 +56,51 @@ export function useUnitSimulator(
   const [hasCalculated, setHasCalculated] = useState(cachedResult.hasCalculated)
   const [isCalculating, setIsCalculating] = useState(false)
 
-  const buildRuntimeInput = useCallback(
-    (nextSettings: UnitSimulatorSettings, customCardCount?: CardCountCustom): OptimizeInput => ({
-      settings: nextSettings,
+  // 事前計算、実行ボタン、手動編成で同じ入力を参照する
+  const input = useMemo<OptimizeInput>(
+    () => ({
+      settings,
       scoreSettings,
       cardUncaps,
-      cardCountCustom: customCardCount ?? cardCountCustom,
+      cardCountCustom,
       allCards,
       cardByName,
-      excludedCardNames: nextSettings.ignoreCardExclusions ? [] : nextSettings.excludedCardNames,
+      excludedCardNames: settings.ignoreCardExclusions ? [] : settings.excludedCardNames,
     }),
-    [allCards, cardByName, scoreSettings, cardUncaps, cardCountCustom],
+    [settings, allCards, cardByName, scoreSettings, cardUncaps, cardCountCustom],
   )
 
   const applyOptimizedResult = useCallback(
     (optimized: UnitResult) => {
       saveUnitResult(optimized)
       // 最適化結果を通常5枠・レンタル1枠へ配置し、固定一覧はそのまま保持する
+      const current = settingsRef.current
       const nextSettings = {
-        ...settingsRef.current,
+        ...current,
         selectedCards: optimized.members.map((member) => member.card.name),
         rentalCardName: optimized.members.find((member) => member.isRental)?.card.name ?? null,
       }
-      setSettings({ ...nextSettings, selectedCards: getUnitSlotCards(nextSettings) })
+      const selectedCards = getUnitSlotCards(nextSettings)
+      // 結果は再保存しても、6枠の並びとレンタルが同じなら設定の更新は不要
+      if (
+        current.rentalCardName !== nextSettings.rentalCardName ||
+        current.selectedCards.length !== selectedCards.length ||
+        selectedCards.some((name, i) => current.selectedCards[i] !== name)
+      ) {
+        setSettings({ ...nextSettings, selectedCards })
+      }
     },
     [setSettings, settingsRef],
   )
 
-  const manualActions = useUnitManualEvaluation({
-    settings,
-    result,
-    buildRuntimeInput,
-    setResult,
-    setHasCalculated,
-    setIsCalculating,
-  })
+  const evaluateCards = useUnitManualEvaluation(input, setResult, setHasCalculated)
   const exhaustiveState = useUnitExhaustiveOptimizer({
-    settings,
-    buildRuntimeInput,
+    input,
     applyOptimizedResult,
     setResult,
     setHasCalculated,
     setIsCalculating,
   })
 
-  return useMemo(
-    () => ({
-      settings,
-      setSettings,
-      ...manualActions,
-      optimizeRemaining: exhaustiveState.optimizeRemaining,
-      cancelOptimize: exhaustiveState.cancelOptimize,
-      isCalculating,
-      result,
-      hasCalculated,
-      noCandidates: exhaustiveState.noCandidates,
-      exhaustiveProgress: exhaustiveState.exhaustiveProgress,
-    }),
-    [settings, setSettings, manualActions, exhaustiveState, isCalculating, result, hasCalculated],
-  )
+  return { settings, setSettings, input, evaluateCards, ...exhaustiveState, isCalculating, result, hasCalculated }
 }

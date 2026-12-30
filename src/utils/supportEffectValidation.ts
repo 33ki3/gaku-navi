@@ -4,7 +4,7 @@
  * 入れ子が深い効果データをサポート本体の検証から分離し、各関数が確認する責務を小さく保つ。
  */
 import * as enums from '../types/enums'
-import { isActionCountRecord } from './domainValueValidation'
+import { isActionCountRecord, isActionId } from './domainValueValidation'
 import { isEnumValue, isFiniteNumber, isOptional, isRecord, isStringRecord } from './valueValidation'
 
 /**
@@ -20,7 +20,7 @@ function isEffectPart(value: unknown): boolean {
     isOptional(value.keyword, (item) => isEnumValue(item, enums.EffectKeywordType)) &&
     isOptional(value.keyword2, (item) => isEnumValue(item, enums.EffectKeywordType)) &&
     isOptional(value.keyword3, (item) => isEnumValue(item, enums.EffectKeywordType)) &&
-    isOptional(value.action_id, (item) => isEnumValue(item, enums.ActionIdType)) &&
+    isOptional(value.action_id, isActionId) &&
     isOptional(value.threshold, isFiniteNumber) &&
     isOptional(value.count, isFiniteNumber) &&
     isOptional(value.value, isFiniteNumber) &&

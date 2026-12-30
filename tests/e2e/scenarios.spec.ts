@@ -1198,15 +1198,14 @@ test('score-settings-custom', async ({ page }, testInfo) => {
 })
 
 // 最適編成の既定条件と、タイプ・プラン・ボーナスを変えた条件を比較する
-/** 既定候補数で計算し、表示合計と内部値、内訳、カード固定を確認する */
+/** 全候補で計算し、表示合計と内部値、内訳、カード固定を確認する */
 test('optimization-basic', async ({ page }, testInfo) => {
   test.setTimeout(120_000)
-  // 代表シナリオは通常利用と同じ候補数で、画面値と内部値を照合する
+  // 代表シナリオの画面値と内部値を照合する
   await openOptimizerApp(page)
   const optimizeButton = await openUnitSimulator(page)
   await page.getByRole('button', { name: 'オプション', exact: true }).click()
-  const candidateLimitInput = page.getByRole('spinbutton').last()
-  await expect(candidateLimitInput).toHaveValue(String(testScoreSettingsOptions.unitSettings.exhaustiveCandidateLimit))
+  await expect(page.getByText('全サポート 上位枚数', { exact: true })).toHaveCount(0)
   await optimizeButton.click()
   const resultPanel = page.getByTestId('unit-result-panel')
   await expect(resultPanel).toBeVisible({ timeout: 120_000 })
@@ -1218,6 +1217,13 @@ test('optimization-basic', async ({ page }, testInfo) => {
   await resultPanel.getByText('合計パラメータ上昇量', { exact: true }).click()
   await expect(resultPanel.getByText('初期パラ', { exact: true })).toBeVisible()
   const firstMember = resultPanel.locator('div.border-l-4').first()
+  const details = firstMember.getByRole('heading', { name: 'サポートアビリティ', exact: true })
+  const cardRow = firstMember.locator('div.cursor-pointer').first()
+  await expect(details).toHaveCount(0)
+  await cardRow.click()
+  await expect(details).toBeVisible()
+  await cardRow.click()
+  await expect(details).toHaveCount(0)
   const lockButton = firstMember.getByRole('button').first()
   await lockButton.click()
   await expect(lockButton).toHaveAttribute('title', '固定')
@@ -1723,6 +1729,8 @@ test('unit-manual-selection', async ({ page }, testInfo) => {
   await page.getByRole('button', { name: '空き枠', exact: true }).first().click()
   await expect(page.getByRole('button', { name: '完了', exact: true })).toBeVisible()
 
+  // 仮想リストの初期描画範囲は画面幅やカードの追加で変わるため、名前で絞り込む
+  await page.getByRole('searchbox', { name: 'サポート名 / Pアイテム / スキルカード' }).fill(targetCardName)
   const targetCard = page
     .getByTestId('support-card')
     .filter({ has: page.getByRole('heading', { name: targetCardName, exact: true }) })

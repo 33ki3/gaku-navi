@@ -7,6 +7,7 @@ export {
   ActionSummaryList,
   getActionCategory,
   getActionGroupLabel,
+  isVisibleScoreActionId,
 } from './actionCategory'
 export { ActivityActionMap, ScheduleControlledIds, getActivityColor } from './activity'
 export { getClassBreakdown, getClassParameterTotal } from './class'
@@ -25,5 +26,5 @@ export {
   isScheduleActivityAllowed,
 } from './schedule'
 export type { ScheduleWeekData } from './schedule'
-export { ScenarioOptionList, getDifficultyOptionList } from './scoreOption'
+export { ScenarioOptionList, SupportedScoreDifficulties, getDifficultyOptionList } from './scoreOption'
 export { PItemTriggerActionMap, TriggerActionMap } from './triggerActionMap'

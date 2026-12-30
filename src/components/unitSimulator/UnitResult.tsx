@@ -288,7 +288,7 @@ export default function UnitResult({
               onRemove={onRemove}
               expanded={!!expandedCards[member.card.name]}
               onToggleExpand={handleToggleExpand}
-              cardCustom={cardCountCustom[member.card.name] ?? {}}
+              cardCustom={cardCountCustom[member.card.name]}
               onSelfTriggerChange={onSelfTriggerChange}
               onRemoveSelfTrigger={onRemoveSelfTrigger}
               onPItemCountChange={onPItemCountChange}

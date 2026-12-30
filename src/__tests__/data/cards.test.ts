@@ -7,11 +7,17 @@
  */
 import { describe, expect, it } from 'vitest'
 import { PERCENT_SIGN, PLUS_SIGN } from '../../constant'
-import { AllCards } from '../../data'
+import { AllCards, inflateCards } from '../../data'
+import rawCards from '../../data/json/cards.json'
 import { SourceType, TriggerKeyType } from '../../types/enums'
 const validTriggerKeys = new Set(Object.values(TriggerKeyType))
 
 describe('AllCards', () => {
+  it('配信時もカードごとの配列から、凸別の例外や順序を含む全項目を復元する', () => {
+    expect(inflateCards(JSON.parse(JSON.stringify(rawCards)))).toStrictEqual(AllCards)
+    expect(() => inflateCards({ cards: rawCards })).toThrow('Card data must be an array')
+  })
+
   it('アビリティ値をマスタから復元できる', () => {
     // 既知のサポート「いめーじとれーにんぐ」を検索し、凸数別のアビリティ値が正しいか確認する
     const card = AllCards.find((entry) => entry.name === 'いめーじとれーにんぐ')

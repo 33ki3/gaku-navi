@@ -4,16 +4,19 @@
  * 重い最適編成計算の起動・終了と、古い結果を無効にする制御をまとめる
  * 最適編成の表示内容と計算の進行管理を分ける
  */
-import { type Dispatch, type SetStateAction, useCallback, useRef, useState } from 'react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 
-import { runOptimizerAsync } from '../application/unitOptimizerRunner'
-import type { ExhaustiveProgress, UnitResult, UnitSimulatorSettings } from '../types/unit'
-import type { BuildUnitRuntimeInput } from '../types/unitOptimizer'
+import { createUnitOptimizerWorkerSlot, runOptimizerAsync } from '../application/unitOptimizerRunner'
+import * as constant from '../constant'
+import type { ExhaustiveProgress, UnitResult } from '../types/unit'
+import type { OptimizeInput } from '../types/unitOptimizer'
+import { isSameDomainValue } from '../utils/domainRevision'
+import { getLockedRentalCardName } from '../utils/unitCardSelection'
+import { isUnitResultSynchronized } from '../utils/unitSelectedCards'
 
 /** 総当たり最適化フックの引数 */
 interface UseUnitExhaustiveOptimizerOptions {
-  settings: UnitSimulatorSettings
-  buildRuntimeInput: BuildUnitRuntimeInput
+  input: OptimizeInput
   applyOptimizedResult: (optimized: UnitResult) => void
   setResult: Dispatch<SetStateAction<UnitResult | null>>
   setHasCalculated: Dispatch<SetStateAction<boolean>>
@@ -22,127 +25,188 @@ interface UseUnitExhaustiveOptimizerOptions {
 
 /** 総当たり最適化フックの返却値 */
 interface UnitExhaustiveOptimizerState {
+  /** 残り枠の探索を始め、条件が一致する事前計算があれば結果を再利用する */
   optimizeRemaining: () => void
+  /** 呼び出し元が明示的に探索を中断する操作。現在の画面には中断ボタンを設けていない */
   cancelOptimize: () => void
+  /** 候補がなく、最適化結果を得られなかった状態 */
   noCandidates: boolean
+  /** 現在の探索進捗。探索中でない場合はnull */
   exhaustiveProgress: ExhaustiveProgress | null
 }
 
+/** 事前計算もボタン操作も同じ探索を使い、押すまでは画面と保存値に触れない */
+interface OptimizerRun {
+  input: OptimizeInput
+  controller: AbortController
+  /** undefinedは未完了、nullは候補なし */
+  result?: UnitResult | null
+  /** 反映後の6枠は次の実行で照合する */
+  applied?: boolean
+  /** ボタンから実行したときだけ結果を確定する */
+  onDone?: (result: UnitResult | null) => void
+  best?: UnitResult
+}
+
 /**
- * 補助スレッドまたは画面側で行う総当たり最適化を管理する
+ * 保存で作り直された設定も照合し、手動編集やレンタル固定先の変更を区別する
  *
- * @param options - 実行設定、入力構築関数、結果適用関数、状態更新関数
+ * @param run - 直近の探索と反映済みの結果
+ * @param after - 現在の入力
+ * @returns 前の探索を継続または再利用できる場合はtrue
+ */
+function hasSameOptimizerInput(run: OptimizerRun, after: OptimizeInput): boolean {
+  const before = run.input
+  if (before.allCards !== after.allCards || before.cardByName !== after.cardByName) return false
+  if (run.applied && run.result && before.settings !== after.settings) {
+    const { selectedCards, rentalCardName } = after.settings
+    if (!isUnitResultSynchronized(run.result, selectedCards, rentalCardName)) return false
+    if (getLockedRentalCardName(before.settings) !== getLockedRentalCardName(after.settings)) return false
+    if (!isSameDomainValue({ ...before.settings, selectedCards, rentalCardName }, after.settings)) return false
+  } else if (!isSameDomainValue(before.settings, after.settings)) return false
+  return (
+    isSameDomainValue(before.scoreSettings, after.scoreSettings) &&
+    isSameDomainValue(before.cardUncaps, after.cardUncaps) &&
+    isSameDomainValue(before.cardCountCustom, after.cardCountCustom) &&
+    isSameDomainValue(before.excludedCardNames, after.excludedCardNames)
+  )
+}
+
+/**
+ * 最適編成パネルの表示中だけ、直近の探索結果と計算済みのWorkerを保持する
+ *
+ * @param options - 計算条件と画面への反映処理
  * @returns 実行・キャンセル操作と進捗状態
  */
 export function useUnitExhaustiveOptimizer(options: UseUnitExhaustiveOptimizerOptions): UnitExhaustiveOptimizerState {
-  const { settings, buildRuntimeInput, applyOptimizedResult, setResult, setHasCalculated, setIsCalculating } = options
+  const { input, applyOptimizedResult, setResult, setHasCalculated, setIsCalculating } = options
   const [exhaustiveProgress, setExhaustiveProgress] = useState<ExhaustiveProgress | null>(null)
   const [noCandidates, setNoCandidates] = useState(false)
-  const latestProgressRef = useRef<ExhaustiveProgress | null>(null)
-  const exhaustiveRunIdRef = useRef(0)
-  const optimizeWorkerRef = useRef<Worker | null>(null)
-  const bestResultDuringRunRef = useRef<UnitResult | null>(null)
+  const [workerSlot] = useState(() => createUnitOptimizerWorkerSlot(constant.OPTIMIZER_WORKER_IDLE_MS))
+  const runRef = useRef<OptimizerRun | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const applyBetterResultPreview = useCallback(
-    (betterResult: UnitResult) => {
-      // 計算途中でも最良結果を表示し、長い計算で画面が停止したように見せない
-      bestResultDuringRunRef.current = betterResult
-      setResult(betterResult)
-    },
-    [setResult],
-  )
-
-  const terminateOptimizeWorker = useCallback(() => {
-    // 新しい計算を始める前に、前回の補助スレッドを停止して結果の競合を防ぐ
-    optimizeWorkerRef.current?.terminate()
-    optimizeWorkerRef.current = null
+  const stop = useCallback(() => {
+    clearTimeout(timer.current)
+    runRef.current?.controller.abort()
+    runRef.current = null
   }, [])
 
-  const cancelOptimize = useCallback(() => {
-    // キャンセル時は計算途中で見つかった最良結果を確定してから状態を待機へ戻す
-    const bestResult = bestResultDuringRunRef.current
-    exhaustiveRunIdRef.current += 1
-    terminateOptimizeWorker()
-
-    if (bestResult !== null) {
-      setResult(bestResult)
-      setHasCalculated(true)
-      applyOptimizedResult(bestResult)
-      bestResultDuringRunRef.current = null
+  // パネルを閉じた後に結果が届いても、次の編成や保存値を上書きしない
+  useEffect(() => {
+    workerSlot.prepare()
+    return () => {
+      stop()
+      workerSlot.dispose()
     }
-    setIsCalculating(false)
-    setExhaustiveProgress(null)
-  }, [applyOptimizedResult, terminateOptimizeWorker, setResult, setHasCalculated, setIsCalculating])
+  }, [stop, workerSlot])
 
-  const optimizeRemaining = useCallback(() => {
-    // 実行番号を更新し、古い補助スレッドから届く通知を無効にする
-    const currentRunId = exhaustiveRunIdRef.current + 1
-    exhaustiveRunIdRef.current = currentRunId
-    bestResultDuringRunRef.current = null
-    setIsCalculating(true)
-    setExhaustiveProgress(null)
-    latestProgressRef.current = null
-    terminateOptimizeWorker()
-
-    // 現在の条件で計算入力を作り、レンタルの固定判定は探索側に任せる
-    const input = buildRuntimeInput(settings)
-
-    requestAnimationFrame(() => {
-      // 進捗イベントを受け取る前に、計算開始済みであることを画面へ通知する
-      setHasCalculated(true)
-
-      const finalize = (exhaustiveResult: UnitResult | null) => {
-        // 新しい実行が始まっていた場合は、古い結果で状態を上書きしない
-        if (exhaustiveRunIdRef.current !== currentRunId) return
-
-        if (exhaustiveResult !== null) {
-          applyBetterResultPreview(exhaustiveResult)
-          applyOptimizedResult(exhaustiveResult)
-        }
-        bestResultDuringRunRef.current = null
-        setNoCandidates(exhaustiveResult === null)
-        // 満タン表示を描画した後、次の描画機会で結果へ切り替える
-        setExhaustiveProgress(null)
-        setIsCalculating(false)
-      }
-
-      const worker = runOptimizerAsync({
-        // 補助スレッドが使えない環境でも同じ通知の形で実行できる
+  const start = useCallback(
+    ({ input, controller }: OptimizerRun) => {
+      const { signal } = controller
+      runOptimizerAsync({
         input,
-        isCancelled: () => exhaustiveRunIdRef.current !== currentRunId,
+        workerSlot,
+        signal,
+        isCancelled: () => signal.aborted,
         onProgress: (done, total) => {
-          const progress = { done: Math.min(Math.max(done, 0), total), total }
-          latestProgressRef.current = progress
-          setExhaustiveProgress(progress)
+          if (!signal.aborted && runRef.current?.onDone)
+            setExhaustiveProgress({ done: Math.min(Math.max(done, 0), total), total })
         },
-        onBetter: applyBetterResultPreview,
+        onBetter: (result) => {
+          const run = runRef.current
+          if (run?.controller !== controller || !run.onDone) return
+          runRef.current = { ...run, best: result }
+          setResult(result)
+        },
         onDone: (result) => {
-          // 補助スレッドは完了時に終了するため、外部キャンセル用の参照だけ破棄する
-          optimizeWorkerRef.current = null
-          // 最終進捗を満タンで表示し、スマホでも表示を確認してから結果へ切り替える
-          const latestProgress = latestProgressRef.current
-          if (latestProgress) setExhaustiveProgress({ ...latestProgress, done: latestProgress.total })
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => finalize(result))
-          })
+          const run = runRef.current
+          if (run?.controller !== controller) return
+          if (run.onDone) run.onDone(result)
+          else runRef.current = { ...run, result }
         },
       })
-      if (worker !== null) optimizeWorkerRef.current = worker
-    })
-  }, [
-    settings,
-    buildRuntimeInput,
-    applyOptimizedResult,
-    applyBetterResultPreview,
-    terminateOptimizeWorker,
-    setHasCalculated,
-    setIsCalculating,
-  ])
+    },
+    [workerSlot, setResult],
+  )
 
-  return {
-    optimizeRemaining,
-    cancelOptimize,
-    noCandidates,
-    exhaustiveProgress,
-  }
+  useEffect(() => {
+    if (runRef.current && hasSameOptimizerInput(runRef.current, input)) return
+
+    // 条件変更時は途中結果も古いので確定せず、操作が落ち着いてから再探索する
+    stop()
+    if (typeof Worker === 'undefined') return
+    timer.current = setTimeout(() => {
+      const run = { input, controller: new AbortController() }
+      runRef.current = run
+      start(run)
+    }, constant.OPTIMIZER_PRECOMPUTE_DELAY_MS)
+  }, [input, start, stop])
+
+  const cancelOptimize = useCallback(() => {
+    // 条件変更による中断と区別し、途中結果の通知があった場合だけ確定する。現在のWASMは最終結果のみを返す
+    const best = runRef.current?.best
+    stop()
+    if (best) {
+      setResult(best)
+      setHasCalculated(true)
+      applyOptimizedResult(best)
+    }
+  }, [stop, setResult, setHasCalculated, applyOptimizedResult])
+
+  const optimizeRemaining = useCallback(() => {
+    clearTimeout(timer.current)
+    if (runRef.current && !hasSameOptimizerInput(runRef.current, input)) stop()
+    const prepared = runRef.current
+    if (prepared?.onDone) return
+    const controller = prepared?.controller ?? new AbortController()
+    const { signal } = controller
+
+    const clearProgress = () => {
+      setIsCalculating(false)
+      setExhaustiveProgress(null)
+    }
+    const finalize = (result: UnitResult | null) => {
+      if (runRef.current?.controller !== controller) return
+      signal.removeEventListener(constant.ABORT_EVENT_NAME, clearProgress)
+      // 候補なしは再試行できるようにし、成功時は古いコールバックと途中経過を残さない
+      runRef.current = result && { input, controller, result, applied: true }
+      if (result !== null) {
+        setResult(result)
+        applyOptimizedResult(result)
+      }
+      setNoCandidates(result === null)
+      clearProgress()
+    }
+
+    // 完了済みなら開始待ちと計算中表示の両方を省く
+    if (prepared?.result !== undefined) {
+      setHasCalculated(true)
+      finalize(prepared.result)
+      return
+    }
+
+    runRef.current = {
+      input,
+      controller,
+      onDone: prepared ? (result) => queueMicrotask(() => finalize(result)) : finalize,
+    }
+    signal.addEventListener(constant.ABORT_EVENT_NAME, clearProgress, { once: true })
+    setIsCalculating(true)
+    // 事前計算はもう動いているので、次の描画を待たずに完了を受け取る
+    if (prepared) {
+      setHasCalculated(true)
+      return
+    }
+    // Workerには同じ操作中の中断を確認してから送る。画面側で計算する場合だけ描画を待つ
+    const begin = () => {
+      if (runRef.current?.controller !== controller) return
+      setHasCalculated(true)
+      start(runRef.current)
+    }
+    if (typeof Worker === 'undefined') requestAnimationFrame(begin)
+    else queueMicrotask(begin)
+  }, [input, applyOptimizedResult, start, stop, setResult, setHasCalculated, setIsCalculating])
+
+  return { optimizeRemaining, cancelOptimize, noCandidates, exhaustiveProgress }
 }

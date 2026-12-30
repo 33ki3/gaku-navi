@@ -5,7 +5,7 @@
  * グループ別に並べて入力する。
  * スケジュール自動計算が有効なカテゴリはロックされる。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as constant from '../../constant'
 import type { ScheduleWeekData } from '../../data'
@@ -55,7 +55,10 @@ export function ActionCountsSection({
   }, [onSettingsChange])
 
   // 凸数など別の設定の保存で同じ点数設定が再発行されても、入力は取り消さない
-  const persistedSettingsDigest = persistedSettings === undefined ? undefined : createDomainDigest(persistedSettings)
+  const persistedSettingsDigest = useMemo(
+    () => (persistedSettings === undefined ? undefined : createDomainDigest(persistedSettings)),
+    [persistedSettings],
+  )
   // 別操作で設定が確定したら、入力中の古い回数を後から保存しない
   useLayoutEffect(() => {
     pendingActionCountsRef.current = {}

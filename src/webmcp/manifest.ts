@@ -3,6 +3,7 @@
  *
  * execute関数を除いた登録情報だけを扱い、ブラウザへ公開する定義の大きさを検査する
  */
+import { isRecord } from '../utils/valueValidation'
 import type { WebMcpToolAnnotations, WebMcpToolDefinition } from './types'
 import { WebMcpSchemaKeyword, WebMcpToolName } from './types'
 
@@ -69,18 +70,27 @@ interface WebMcpToolManifestEntry {
  */
 function compactWebMcpSchema(value: unknown, preserveNestedRestrictions: boolean, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((item) => compactWebMcpSchema(item, preserveNestedRestrictions, depth + 1))
-  if (typeof value !== 'object' || value === null) return value
+  if (!isRecord(value)) return value
 
   const compacted: Record<string, unknown> = {}
-  for (const [key, child] of Object.entries(value)) {
-    // これらのツールではscoreSettings/unitSettingsがschemaの深さ2にあるため、その閉じ方は公開する
-    const isPreservedSettingBoundary = preserveNestedRestrictions && depth === 2
-    if (
-      key === WebMcpSchemaKeyword.Description ||
-      key === WebMcpSchemaKeyword.Default ||
-      (!isPreservedSettingBoundary && key === WebMcpSchemaKeyword.AdditionalProperties && child === false && depth > 0)
-    )
-      continue
+  // 分岐の入力項目と設定の境界は閉じたままにする
+  const keepBoundary = depth === 0 || (preserveNestedRestrictions && depth === 2)
+  for (const key of Object.keys(value)) {
+    // 公開しない説明は翻訳用のgetterも呼ばない
+    if (key === WebMcpSchemaKeyword.Description || key === WebMcpSchemaKeyword.Default) continue
+    const child = value[key]
+    if (!keepBoundary && key === WebMcpSchemaKeyword.AdditionalProperties && child === false) continue
+    // 列挙した値だけで同じ制約を満たす場合に限り、型と文字数の重複を省く
+    if (Array.isArray(value.enum) && value.enum.length > 0) {
+      if (
+        key === 'type' &&
+        (child === 'string' || child === 'number') &&
+        value.enum.every((item) => typeof item === child)
+      )
+        continue
+      if (key === 'minLength' && child === 1 && value.enum.every((item) => typeof item === 'string' && item.length > 0))
+        continue
+    }
     compacted[key] = compactWebMcpSchema(child, preserveNestedRestrictions, depth + 1)
   }
   return compacted

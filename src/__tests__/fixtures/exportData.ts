@@ -79,7 +79,6 @@ export function createCompleteExportValues(includeV2Settings: boolean): Record<E
     excludeContestSkillCards: true,
     excludeContestPItems: true,
     ignoreCardExclusions: includeV2Settings ? true : undefined,
-    exhaustiveCandidateLimit: 40,
   }
   const userSupport = {
     name: '互換テスト追加サポート',

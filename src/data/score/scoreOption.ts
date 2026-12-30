@@ -41,5 +41,12 @@ const SCENARIO_OPTION_BASE: readonly ScoreOptionEntry<ScenarioType>[] = [
   { value: ScenarioType.Hif, label: 'score.scenario.hif' },
 ]
 
-/** シナリオ選択肢マスタ。enabled判定は呼び出し側で行う。 */
+// シナリオの表示順と、実際に選択できる組み合わせを区別する
+export const SupportedScoreDifficulties: Readonly<Partial<Record<ScenarioType, readonly DifficultyType[]>>> = {
+  [ScenarioType.Hajime]: [DifficultyType.Legend],
+  [ScenarioType.Hif]: [DifficultyType.None],
+  [ScenarioType.Custom]: [DifficultyType.None],
+}
+
+/** 未対応の選択肢も含む表示用のシナリオ一覧 */
 export const ScenarioOptionList: readonly ScoreOptionEntry<ScenarioType>[] = SCENARIO_OPTION_BASE

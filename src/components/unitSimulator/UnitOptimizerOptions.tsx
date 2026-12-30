@@ -19,7 +19,7 @@ interface UnitOptimizerOptionsProps {
   onChange: (settings: UnitSimulatorSettings) => void
   /** 点数設定から解決した現在のパラメータ上限 */
   resolvedParamCap?: number | null
-  /** パラメータ上限と候補枚数の数値設定を表示するか */
+  /** パラメータ上限の数値設定を表示するか */
   showNumericOptions?: boolean
   /** 除外設定モードが有効か */
   isCardExclusionEditMode?: boolean
@@ -92,34 +92,19 @@ export function UnitOptimizerOptions({
         description={t('unit.settings.exclude_contest_p_items_tip')}
       />
       {showNumericOptions && (
-        <>
-          <div className="flex items-center justify-between gap-3">
-            <span className={constant.SECTION_HEADING_SM_PX}>
-              {t('unit.settings.param_cap')}
-              <HelpTooltip text={t('unit.settings.param_cap_tip')} />
-            </span>
-            <SpinnerInput
-              value={resolvedParamCap ?? 0}
-              min={constant.PARAM_CAP_MIN}
-              max={constant.INITIAL_PARAMETER_MAX}
-              step={1}
-              onChange={(value) => onChange({ ...settings, paramCapOverride: value })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className={constant.SECTION_HEADING_SM_PX}>
-              {t('unit.settings.candidate_limit')}
-              <HelpTooltip text={t('unit.settings.candidate_limit_tip')} />
-            </span>
-            <SpinnerInput
-              value={settings.exhaustiveCandidateLimit ?? constant.EXHAUSTIVE_CANDIDATE_LIMIT}
-              min={constant.CANDIDATE_LIMIT_MIN}
-              max={constant.CANDIDATE_LIMIT_MAX}
-              step={1}
-              onChange={(value) => onChange({ ...settings, exhaustiveCandidateLimit: value })}
-            />
-          </div>
-        </>
+        <div className="flex items-center justify-between gap-3">
+          <span className={constant.SECTION_HEADING_SM_PX}>
+            {t('unit.settings.param_cap')}
+            <HelpTooltip text={t('unit.settings.param_cap_tip')} />
+          </span>
+          <SpinnerInput
+            value={resolvedParamCap ?? 0}
+            min={constant.PARAM_CAP_MIN}
+            max={constant.INITIAL_PARAMETER_MAX}
+            step={1}
+            onChange={(value) => onChange({ ...settings, paramCapOverride: value })}
+          />
+        </div>
       )}
     </div>
   )

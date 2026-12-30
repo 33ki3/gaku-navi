@@ -23,30 +23,16 @@ export async function registerPageTools(tools: WebMcpToolDefinition[], signal: A
   // 外側の中断通知を、今回登録した全ツールの解除へ伝播する
   const abortRegistration = () => registrationController.abort()
   signal.addEventListener(constant.ABORT_EVENT_NAME, abortRegistration, { once: true })
-  // 各ツールを独立して登録し、1件の失敗を記録したうえで全体を確認する
+  // 同期の例外と非同期の失敗を同じ方法で扱い、1件でも失敗したら全登録を解除する
   const results = await Promise.allSettled(
-    tools.map((tool) => {
-      // 入力項目の型・制約は保ったまま、重複するschema説明を公開時だけ省く
-      const registrationTool = createWebMcpRegistrationTool(tool)
-      try {
-        return Promise.resolve(
-          modelContext.registerTool(registrationTool, { signal: registrationController.signal }),
-        ).catch((error: unknown) => {
-          if (!signal.aborted) {
-            console.warn(i18n.t('webmcp.messages.registration_failed', { toolName: registrationTool.name }), error)
-          }
-          throw error
-        })
-      } catch (error) {
-        if (!signal.aborted) {
-          console.warn(i18n.t('webmcp.messages.registration_failed', { toolName: registrationTool.name }), error)
-        }
-        return Promise.reject(error)
-      }
-    }),
+    tools.map(async (tool) =>
+      modelContext.registerTool(createWebMcpRegistrationTool(tool), { signal: registrationController.signal }),
+    ),
   )
-  if (results.some((result) => result.status === constant.PROMISE_REJECTED_STATUS)) {
-    // 1件でも失敗した場合は登録済みのツールをすべて解除し、次の読み込みで登録し直す
+  if (signal.aborted) return
+  for (const [index, result] of results.entries()) {
+    if (result.status !== constant.PROMISE_REJECTED_STATUS) continue
     registrationController.abort()
+    console.warn(i18n.t('webmcp.messages.registration_failed', { toolName: tools[index].name }), result.reason)
   }
 }

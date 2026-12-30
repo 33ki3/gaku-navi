@@ -1,92 +1,65 @@
-/**
- * 最適編成結果の再計算同期フック
- *
- * 回数調整・点数設定・凸数・手動編成の変更を監視し、必要な計算だけを実行する
- */
+/** 編成や採点条件の変更を検出し、表示中のメンバーだけを再計算する */
 import { useEffect, useMemo, useRef } from 'react'
 import * as constant from '../constant'
-import type { CardCountCustom, ScoreSettings } from '../types/card'
-import type { UncapType } from '../types/enums'
-import type { UnitResult } from '../types/unit'
+import type { EvaluateUnitCards, UnitResult } from '../types/unit'
+import type { OptimizeInput } from '../types/unitOptimizer'
+import { isSameDomainValue } from '../utils/domainRevision'
 import { isUnitResultSynchronized } from '../utils/unitSelectedCards'
 
-interface UseUnitResultSyncParams {
-  /** 現在の計算結果 */
+interface UnitResultSyncParams {
+  /** 自動編成・手動採点で共有する最新の計算条件 */
+  input: OptimizeInput
+  /** 表示中または保存済みの計算結果 */
   result: UnitResult | null
-  /** 選択中の編成カード名 */
-  selectedCards: (string | null)[]
-  /** 選択中のレンタルカード名 */
-  rentalCardName: string | null
-  /** サポート別の回数調整 */
-  cardCountCustom: CardCountCustom
-  /** カード一覧で設定された凸数 */
-  cardUncaps: Record<string, UncapType>
-  /** 現在の点数設定 */
-  scoreSettings: ScoreSettings
-  /** 現在の編成のスコアだけ再計算する関数 */
-  recalculateScores: (custom?: CardCountCustom) => void
-  /** 手動編成を評価し直す関数 */
-  evaluateCurrentCards: () => void
+  /** メンバーを省略した場合は現在の選択を採点する */
+  evaluateCards: EvaluateUnitCards
+}
+
+// 編成外のカードや固定4凸・レンタルの所持凸数は、表示中の点数には影響しない
+function needsRescore(before: OptimizeInput, next: OptimizeInput, result: UnitResult): boolean {
+  const { initialParams, paramBonusPercent, paramCapOverride } = next.settings
+  return (
+    before.scoreSettings !== next.scoreSettings ||
+    before.settings.paramCapOverride !== paramCapOverride ||
+    !isSameDomainValue(before.settings.initialParams, initialParams) ||
+    !isSameDomainValue(before.settings.paramBonusPercent, paramBonusPercent) ||
+    result.members.some(
+      ({ card: { name }, isRental }) =>
+        before.cardByName.get(name) !== next.cardByName.get(name) ||
+        (!isRental && !next.scoreSettings.useFixedUncap && before.cardUncaps[name] !== next.cardUncaps[name]) ||
+        !isSameDomainValue(before.cardCountCustom?.[name], next.cardCountCustom?.[name]),
+    )
+  )
 }
 
 /**
- * 外部設定の変更と最適編成結果を同期する
+ * 手動で選択が変わったときは古い結果の再採点よりも新しいメンバーを優先する
  *
- * @param params - 計算結果、監視対象の設定、再計算処理
+ * @param params - 編成パネルの入力・表示結果・手動採点処理
  * @returns 回数調整されているサポート名の集合
  */
-export function useUnitResultSync({
-  result,
-  selectedCards,
-  rentalCardName,
-  cardCountCustom,
-  cardUncaps,
-  scoreSettings,
-  recalculateScores,
-  evaluateCurrentCards,
-}: UseUnitResultSyncParams): Set<string> {
-  const isFirstRender = useRef(true)
-  const previousSelectedCardsRef = useRef(selectedCards)
-  const previousRentalRef = useRef(rentalCardName)
-  // パネルを閉じている間に設定だけ更新された場合は再表示したときに一度だけ再評価する
-  const initialResultRef = useRef(result)
-  const isInitialSelectionSyncRef = useRef(true)
-
-  /** 回数調整が変わった場合は、最適化せず現在の編成だけ再計算する */
+export function useUnitResultSync({ input, result, evaluateCards }: UnitResultSyncParams): Set<string> {
+  const previous = useRef<OptimizeInput | null>(null)
   useEffect(() => {
-    // 回数調整は候補選びをやり直さず、現在の編成の点数だけ更新する
-    if (isFirstRender.current) {
-      isFirstRender.current = false
-      return
+    const before = previous.current
+    if (before === input) return
+    previous.current = input
+    const { selectedCards, rentalCardName } = input.settings
+    if (before?.settings.selectedCards !== selectedCards || before.settings.rentalCardName !== rentalCardName) {
+      const count = selectedCards.filter((name) => name !== null).length
+      if (
+        count > 0 &&
+        count <= constant.UNIT_SIZE &&
+        !isUnitResultSynchronized(result, selectedCards, rentalCardName)
+      ) {
+        evaluateCards()
+        return
+      }
     }
-    if (result) recalculateScores(cardCountCustom)
-  }, [cardCountCustom]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** 点数設定や凸数が変わった場合も、現在の編成だけ再計算する */
-  useEffect(() => {
-    // 凸数も現在の設定から解決し直し、レンタルの4凸・固定凸数の条件を維持する
-    if (isFirstRender.current || !result) return
-    recalculateScores(cardCountCustom)
-  }, [scoreSettings, cardUncaps]) // eslint-disable-line react-hooks/exhaustive-deps
+    // 再表示したときには、保存済みの結果も最新の設定で一度だけ採点する
+    if (result && (!before || needsRescore(before, input, result))) evaluateCards(result.members)
+  }, [input, result, evaluateCards])
 
-  /** 手動編成のカードが変わった場合は、その編成を評価し直す */
-  useEffect(() => {
-    // 手動編成が変わった場合は、最適化を待たずに現在の編成を評価する
-    const cardsChanged =
-      previousSelectedCardsRef.current !== selectedCards || previousRentalRef.current !== rentalCardName
-    const resultWasStaleOnMount =
-      isInitialSelectionSyncRef.current &&
-      !isUnitResultSynchronized(initialResultRef.current, selectedCards, rentalCardName)
-    isInitialSelectionSyncRef.current = false
-    previousSelectedCardsRef.current = selectedCards
-    previousRentalRef.current = rentalCardName
-
-    if (!cardsChanged && !resultWasStaleOnMount) return
-    // 最適化完了時は結果と手動編成が同時に更新されるため同じ編成をもう一度評価しない
-    if (result !== null && isUnitResultSynchronized(result, selectedCards, rentalCardName)) return
-    const filledCount = selectedCards.filter((name) => name !== null).length
-    if (filledCount > 0 && filledCount <= constant.UNIT_SIZE) evaluateCurrentCards()
-  }, [evaluateCurrentCards, selectedCards, rentalCardName, result])
-
-  return useMemo(() => new Set(Object.keys(cardCountCustom)), [cardCountCustom])
+  return useMemo(() => new Set(Object.keys(input.cardCountCustom ?? {})), [input.cardCountCustom])
 }

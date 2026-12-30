@@ -1,118 +1,121 @@
-/**
- * 最適編成パネル再マウント時の手動編成再計算を検証する。
- *
- * PCでパネルを閉じたままカードを追加して6枠目で選択モードが終了すると、計算前にパネルがアンマウントされる。
- * その後の再マウントで保存設定と古い結果が不一致なら、現在のカードを再評価することを確認する。
- */
+/** パネルを閉じた間の選択変更と、表示中の編成だけに影響する変更の同期を検証する */
 import { renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import * as data from '../../data'
 import { useUnitResultSync } from '../../hooks/useUnitResultSync'
-import type { ScoreSettings } from '../../types/card'
 import * as enums from '../../types/enums'
-import type { UnitResult } from '../../types/unit'
+import type { OptimizeInput } from '../../types/unitOptimizer'
+import { createDefaultSettings } from '../../utils/scoreSettings'
+import { runManualUnitWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
+import { cloneUnitSettings } from '../../utils/unitSimulatorSettings'
 
-const scoreSettings = {} as ScoreSettings
-
-function makeResult(cardName: string): UnitResult {
-  // 同期判定に必要なカード名だけを有効値にし、その他の計算結果はテスト用の空値にする
-  const card = data.AllCards.find((candidate) => candidate.name === cardName) ?? data.AllCards[0]
-  return {
-    members: [
-      {
-        card,
-        uncap: enums.UncapType.Four,
-        isRental: false,
-        result: {} as UnitResult['members'][number]['result'],
-        supportSynergy: 0,
-        supportSynergyDetail: {},
-        synergyProviders: [],
-        paramBonusPercent: { vocal: 0, dance: 0, visual: 0 },
-      },
-    ],
-    totalScore: 0,
-    totalParamBonusPercent: { vocal: 0, dance: 0, visual: 0 },
-    parameterBonus: { vocal: 0, dance: 0, visual: 0 },
-    parameterBonusBase: { vocal: 0, dance: 0, visual: 0 },
-    outsideParamBonusPercent: { vocal: 0, dance: 0, visual: 0 },
+function makeProps(index = 0, rental = false) {
+  const cards = data.AllCards.slice(0, 2)
+  const name = cards[index].name
+  const input: OptimizeInput = {
+    settings: { ...cloneUnitSettings(), selectedCards: [name], rentalCardName: rental ? name : null },
+    allCards: cards,
+    cardByName: new Map(cards.map((card) => [card.name, card])),
+    scoreSettings: { ...createDefaultSettings(), useFixedUncap: false },
+    cardUncaps: {},
+    cardCountCustom: {},
+    excludedCardNames: [],
   }
+  const result = runManualUnitWasm(input)
+  if (!result) throw new Error('テスト用の編成がありません')
+  return { input, result, evaluateCards: vi.fn() }
 }
 
 describe('useUnitResultSync', () => {
-  it('再マウント時に保存設定へ追加されたカードを再評価する', () => {
-    const first = data.AllCards[0].name
-    const second = data.AllCards[1].name
-    const evaluateCurrentCards = vi.fn()
-
-    // 保存結果は1枚、保存設定は2枚にして、再マウント時の不一致を再現する
-    renderHook(() =>
-      useUnitResultSync({
-        result: makeResult(first),
-        selectedCards: [first, second],
-        rentalCardName: null,
-        cardUncaps: {},
-        cardCountCustom: {},
-        scoreSettings,
-        recalculateScores: vi.fn(),
-        evaluateCurrentCards,
-      }),
-    )
-
-    // 初回effectで現在の2枚構成を再評価する処理が、重複なく1回だけ呼ばれる
-    expect(evaluateCurrentCards).toHaveBeenCalledOnce()
+  it('点数・凸数・回数調整の一括更新では現在の編成を1回だけ採点する', () => {
+    const initialProps = makeProps()
+    const { input, result, evaluateCards } = initialProps
+    const name = result.members[0].card.name
+    const { rerender } = renderHook(useUnitResultSync, { initialProps })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith(result.members)
+    evaluateCards.mockClear()
+    rerender({
+      ...initialProps,
+      input: {
+        ...input,
+        scoreSettings: { ...input.scoreSettings, includePItem: !input.scoreSettings.includePItem },
+        cardUncaps: { [name]: enums.UncapType.One },
+        cardCountCustom: { [name]: { selfTrigger: { [enums.ActionIdType.PDrinkAcquire]: 0 } } },
+      },
+    })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith(result.members)
   })
 
-  it('計算結果と手動編成が一致している場合は再評価しない', () => {
-    const first = data.AllCards[0].name
-    const second = data.AllCards[1].name
-    const evaluateCurrentCards = vi.fn()
-    const initialResult = makeResult(first)
-
-    const { rerender } = renderHook(
-      ({ result, selectedCards }: { result: UnitResult; selectedCards: (string | null)[] }) =>
-        useUnitResultSync({
-          result,
-          selectedCards,
-          rentalCardName: null,
-          cardUncaps: {},
-          cardCountCustom: {},
-          scoreSettings,
-          recalculateScores: vi.fn(),
-          evaluateCurrentCards,
-        }),
-      { initialProps: { result: initialResult, selectedCards: [first] } },
-    )
-
-    // 最適化結果と手動編成が同時に反映された場合は、同じ編成を再評価しない
-    const optimizedResult = makeResult(second)
-    rerender({ result: optimizedResult, selectedCards: [second] })
-    expect(evaluateCurrentCards).not.toHaveBeenCalled()
-
-    // 手動編成だけが結果とずれた場合は、古い結果なので再評価する
-    rerender({ result: optimizedResult, selectedCards: [first] })
-    expect(evaluateCurrentCards).toHaveBeenCalledOnce()
+  it('再マウント時は保存設定に追加されたカードを含む編成を一度だけ採点する', () => {
+    const initialProps = makeProps()
+    const { input, evaluateCards } = initialProps
+    input.settings.selectedCards = input.allCards.map((card) => card.name)
+    renderHook(useUnitResultSync, { initialProps })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith()
   })
-  it('カード一覧が同じでもレンタル指定の変更で再評価する', () => {
-    const first = data.AllCards[0].name
-    const result = makeResult(first)
-    const selectedCards = [first]
-    const evaluateCurrentCards = vi.fn()
-    const { rerender } = renderHook(
-      ({ rentalCardName }: { rentalCardName: string | null }) =>
-        useUnitResultSync({
-          result,
-          selectedCards,
-          rentalCardName,
-          cardUncaps: {},
-          cardCountCustom: {},
-          scoreSettings,
-          recalculateScores: vi.fn(),
-          evaluateCurrentCards,
-        }),
-      { initialProps: { rentalCardName: null as string | null } },
-    )
-    expect(evaluateCurrentCards).not.toHaveBeenCalled()
-    rerender({ rentalCardName: first })
-    expect(evaluateCurrentCards).toHaveBeenCalledOnce()
+
+  it('最適化結果と選択が同時に変わったときは再採点せず、手動で戻したときにだけ評価する', () => {
+    const initialProps = makeProps()
+    const { input, evaluateCards } = initialProps
+    const { rerender } = renderHook(useUnitResultSync, { initialProps })
+    evaluateCards.mockClear()
+    const { result } = makeProps(1)
+    const settings = { ...input.settings, selectedCards: [result.members[0].card.name] }
+    rerender({ ...initialProps, result, input: { ...input, settings } })
+    expect(evaluateCards).not.toHaveBeenCalled()
+    rerender({ ...initialProps, result })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it('同じカードでもレンタル指定が変わったら選択を再評価する', () => {
+    const initialProps = makeProps()
+    const { input, evaluateCards } = initialProps
+    const { rerender } = renderHook(useUnitResultSync, { initialProps })
+    evaluateCards.mockClear()
+    const settings = { ...input.settings, rentalCardName: input.allCards[0].name }
+    rerender({ ...initialProps, input: { ...input, settings } })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it.each([false, true])('編成外の変更とレンタルの凸数を無視し、対象の回数調整を反映する（レンタル %s）', (rental) => {
+    const initialProps = makeProps(0, rental)
+    const { input, result, evaluateCards } = initialProps
+    const [card, other] = input.allCards
+    const { rerender } = renderHook(useUnitResultSync, { initialProps })
+    evaluateCards.mockClear()
+    const next = {
+      ...input,
+      cardUncaps: { [rental ? card.name : other.name]: enums.UncapType.One },
+      cardCountCustom: { [other.name]: { selfTrigger: { [enums.ActionIdType.PDrinkAcquire]: 0 } } },
+    }
+    rerender({ ...initialProps, input: next })
+    expect(evaluateCards).not.toHaveBeenCalled()
+    rerender({
+      ...initialProps,
+      input: { ...next, cardCountCustom: { [card.name]: next.cardCountCustom[other.name] } },
+    })
+    expect(evaluateCards).toHaveBeenCalledExactlyOnceWith(result.members)
+  })
+
+  it('固定4凸の所持変更を無視し、外部パラボと上限や初期値の変更は反映する', () => {
+    const initialProps = makeProps()
+    const { input, result, evaluateCards } = initialProps
+    input.scoreSettings.useFixedUncap = true
+    const { rerender } = renderHook(useUnitResultSync, { initialProps })
+    evaluateCards.mockClear()
+    const next = { ...input, cardUncaps: { [input.allCards[0].name]: enums.UncapType.Zero } }
+    rerender({ ...initialProps, input: next })
+    expect(evaluateCards).not.toHaveBeenCalled()
+    let settings = input.settings
+    for (const change of [
+      { paramCapOverride: 1000 },
+      { paramBonusPercent: { ...settings.paramBonusPercent, vocal: 5 } },
+      { initialParams: { ...settings.initialParams, visual: 88 } },
+    ]) {
+      settings = { ...settings, ...change }
+      rerender({ ...initialProps, input: { ...next, settings } })
+      expect(evaluateCards).toHaveBeenCalledExactlyOnceWith(result.members)
+      evaluateCards.mockClear()
+    }
   })
 })

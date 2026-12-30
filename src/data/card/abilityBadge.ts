@@ -6,30 +6,27 @@
  */
 import type { TranslationKey } from '../../i18n'
 import type { SupportCard } from '../../types/card'
-import { AbilityKeywordList, AbilityKeywordMap } from './abilityKeyword'
+import type { AbilityKeywordType } from '../../types/enums'
+import { AbilityKeywordMap, AbilityKeywordsByTrigger } from './abilityKeyword'
 
-/** サポートが特定のアビリティキーワードに対応する（スコア寄与のみ）か判定する */
-function hasScoreRelevantKeyword(card: SupportCard, keyword: Parameters<typeof AbilityKeywordMap.get>[0]): boolean {
-  const triggers = AbilityKeywordMap.get(keyword)?.triggers ?? []
-  const triggerSet = new Set(triggers)
-  return card.abilities.some((a) => {
-    if (!triggerSet.has(a.trigger_key)) return false
-    if (a.skip_calculation) return false
-    return true
-  })
-}
-
-/** 任意のカード配列からアビリティバッジマップを構築する */
+/** 採点対象のアビリティだけを一覧バッジに変換する。同じ分類は1つにまとめてマスタ順に表示する */
 export function buildAbilityBadgeMap(cards: SupportCard[]): Map<string, TranslationKey[]> {
   const map = new Map<string, TranslationKey[]>()
+  const selected = new Set<AbilityKeywordType>()
   for (const card of cards) {
-    const badges: TranslationKey[] = []
-    for (const kw of AbilityKeywordList) {
-      if (hasScoreRelevantKeyword(card, kw)) {
-        badges.push(AbilityKeywordMap.get(kw)!.badge)
-      }
+    selected.clear()
+    for (const ability of card.abilities) {
+      if (ability.skip_calculation) continue
+      const categories = AbilityKeywordsByTrigger.get(ability.trigger_key)
+      if (!categories) continue
+      for (const { id } of categories) selected.add(id)
     }
-    if (badges.length > 0) map.set(card.name, badges)
+    if (!selected.size) continue
+    const badges: TranslationKey[] = []
+    for (const { id, badge } of AbilityKeywordMap.values()) {
+      if (selected.has(id)) badges.push(badge)
+    }
+    map.set(card.name, badges)
   }
   return map
 }

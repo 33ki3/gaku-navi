@@ -10,8 +10,8 @@ import {
 } from '../application/command'
 import type { CommandStateFromFactory } from '../application/command/ports'
 import * as constant from '../constant'
-import { ApplicationDomain } from '../types/application'
-import { createDomainDigest } from '../utils/domainRevision'
+import { ApplicationDomain, CalculationField } from '../types/application'
+import { createDomainDigest, isSameDomainValue } from '../utils/domainRevision'
 import type { ScorePreset } from '../utils/presetHelpers'
 import { loadPresets } from '../utils/presetHelpers'
 import type { useAppOptions } from './useAppOptions'
@@ -76,19 +76,24 @@ export function useApplicationCommandPorts({
       state.unitSettings.settings,
     ],
   )
-  // commandのcommit後に計算関連の値を各UI stateへ反映する
+  // 連続更新や巻き戻しでは、描画中の設定より新しい値があるため、直前の確定値と比較する
   const publishCalculationCommandValue = useCallback(
-    (nextValue: typeof calculationCommandValue) => {
-      if (!state.scores.applyScoreSettings(nextValue.scoreSettings)) {
+    (nextValue: typeof calculationCommandValue, previous: typeof calculationCommandValue) => {
+      const changed = (key: keyof typeof nextValue) => !isSameDomainValue(previous[key], nextValue[key])
+      if (changed(CalculationField.ScoreSettings) && !state.scores.applyScoreSettings(nextValue.scoreSettings)) {
         throw new Error('Score settings could not be applied')
       }
-      if (!state.unitSettings.applySettings(nextValue.unitSimulatorSettings)) {
+      if (
+        changed(CalculationField.UnitSimulatorSettings) &&
+        !state.unitSettings.applySettings(nextValue.unitSimulatorSettings)
+      ) {
         throw new Error('Unit settings could not be applied')
       }
-      if (!state.scores.applyCardUncaps(nextValue.cardUncaps)) {
+      if (changed(CalculationField.CardUncaps) && !state.scores.applyCardUncaps(nextValue.cardUncaps)) {
         throw new Error('Card uncaps could not be applied')
       }
-      state.scores.countCustom.applyCardCountCustom(nextValue.cardCountCustom)
+      if (changed(CalculationField.CardCountCustom))
+        state.scores.countCustom.applyCardCountCustom(nextValue.cardCountCustom)
     },
     [state.scores, state.unitSettings],
   )
@@ -98,29 +103,10 @@ export function useApplicationCommandPorts({
     publishCalculationCommandValue,
   )
 
-  // フィルターのSetを保存・比較できる配列へ変換する
-  const filterCommandValue = useMemo(
-    () => ({
-      searchTerm: state.filters.searchTerm,
-      rarities: [...state.filters.selectedRarities],
-      types: [...state.filters.selectedTypes],
-      plans: [...state.filters.selectedPlans],
-      spOnly: state.filters.spOnly,
-      abilityKeywords: [...state.filters.selectedAbilityKeywords],
-      eventFilters: [...state.filters.selectedEventFilters],
-      sources: [...state.filters.selectedSources],
-      uncaps: [...state.filters.selectedUncaps],
-      countCustom: [...state.filters.selectedCountCustom],
-      cardExclusionFilters: [...state.filters.selectedCardExclusionFilters],
-      sortMode: state.filters.sortMode,
-      sortReverse: state.filters.sortReverse,
-    }),
-    [state.filters],
-  )
   // フィルターの保存値と画面のSet値を同じcommand stateとして接続する
   const filterStatePort = useCommandStatePort(
     ApplicationDomain.Filters,
-    filterCommandValue,
+    state.filters.draftState,
     state.filters.applyFilterState,
   )
   // 表示設定とプリセット一覧をcommand stateへ接続する

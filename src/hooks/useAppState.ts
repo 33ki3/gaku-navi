@@ -1,20 +1,14 @@
 /**
  * アプリ全体の表示状態・カード情報・計算結果を組み合わせる状態管理
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as constant from '../constant'
 import type { CalculationSnapshotInput } from '../types/calculation'
 import type { ScoreSettings, SupportCard } from '../types/card'
 import * as enums from '../types/enums'
 import { createCalculationSnapshot, validateScoreSettingsForCalculation } from '../utils/calculationSnapshot'
-import { createEmptyResult } from '../utils/calculator/calculateCard'
-import { createDomainDigest } from '../utils/domainRevision'
-import {
-  createDefaultSettings,
-  loadScoreSettings,
-  normalizeScoreSettingsDerived,
-  saveScoreSettings,
-} from '../utils/scoreSettings'
+import { createEmptyResult } from '../utils/calculator/emptyCardResult'
+import { createDefaultSettings, loadScoreSettings, saveScoreSettings } from '../utils/scoreSettings'
 import { useCardCountCustom } from './useCardCountCustom'
 import { useCardExclusions } from './useCardExclusions'
 import { useCardScores } from './useCardScores'
@@ -49,7 +43,7 @@ export function useAppState() {
   const [scoreSettings, setScoreSettingsRaw] = useState<ScoreSettings>(() => {
     // 保存データをそのまま信頼せず、計算に渡せる値か確認してから初期化する
     const loaded = validateScoreSettingsForCalculation(loadScoreSettings())
-    return loaded ? normalizeScoreSettingsDerived(loaded) : createDefaultSettings()
+    return loaded ?? createDefaultSettings()
   })
   const [scoreSettingsPreview, setScoreSettingsPreviewRaw] = useState<ScoreSettings | null>(null)
   const effectiveScoreSettings = scoreSettingsPreview ?? scoreSettings
@@ -58,76 +52,40 @@ export function useAppState() {
   useStorageEvent([constant.SCORE_SETTINGS_STORAGE_KEY, constant.SCHEDULE_SELECTIONS_STORAGE_KEY], () => {
     const loaded = validateScoreSettingsForCalculation(loadScoreSettings())
     setScoreSettingsPreviewRaw(null)
-    setScoreSettingsRaw(loaded ? normalizeScoreSettingsDerived(loaded) : createDefaultSettings())
+    setScoreSettingsRaw(loaded ?? createDefaultSettings())
   })
-  const normalizeScoreSettingsInput = useCallback((settings: ScoreSettings): ScoreSettings | null => {
-    // 画面操作・プリセット・外部入力のどの経路から来ても、
-    // 計算フォームで扱える値だけを状態へ入れる
-    const validatedSettings = validateScoreSettingsForCalculation(settings)
-    if (validatedSettings === null) return null
-    const normalizedSettings = normalizeScoreSettingsDerived(validatedSettings)
-
-    // 呼び出し元が後から同じオブジェクトを変更しても画面の設定が変わらないよう、
-    // 保存前に入れ子の値まで複製する
-    return {
-      // 入れ子の値もコピーし、呼び出し元の変更から画面の設定を守る
-      ...normalizedSettings,
-      parameterBonusBase: { ...normalizedSettings.parameterBonusBase },
-      actionCounts: { ...normalizedSettings.actionCounts },
-      ...(normalizedSettings.manualParameterBonusBase === undefined
-        ? {}
-        : { manualParameterBonusBase: { ...normalizedSettings.manualParameterBonusBase } }),
-      ...(normalizedSettings.manualScheduleActionCounts === undefined
-        ? {}
-        : { manualScheduleActionCounts: { ...normalizedSettings.manualScheduleActionCounts } }),
-      scheduleSelections: { ...normalizedSettings.scheduleSelections },
-      customParamBonusRows: normalizedSettings.customParamBonusRows.map((row) => ({ ...row })),
-      customClassBonus: { ...normalizedSettings.customClassBonus },
-      customNonBonusGain: { ...normalizedSettings.customNonBonusGain },
-    }
-  }, [])
-
   // 回数を連続入力している間は計算だけ即時更新し、保存は最後の値にまとめる
-  const previewScoreSettings = useCallback(
-    (settings: ScoreSettings): boolean => {
-      const safeSettings = normalizeScoreSettingsInput(settings)
-      if (safeSettings === null) return false
-      setScoreSettingsPreviewRaw(() => safeSettings)
-      return true
-    },
-    [normalizeScoreSettingsInput],
-  )
+  const previewScoreSettings = useCallback((settings: ScoreSettings): boolean => {
+    const safeSettings = validateScoreSettingsForCalculation(settings)
+    if (safeSettings === null) return false
+    setScoreSettingsPreviewRaw(() => safeSettings)
+    return true
+  }, [])
   const clearScoreSettingsPreview = useCallback(() => setScoreSettingsPreviewRaw(null), [])
 
   // 保存を行わず、外部commandが保存済みのスコア設定を画面へ反映するときに使う
-  const applyScoreSettings = useCallback(
-    (settings: ScoreSettings): boolean => {
-      const safeSettings = normalizeScoreSettingsInput(settings)
-      if (safeSettings === null) return false
-      if (createDomainDigest(safeSettings) !== createDomainDigest(scoreSettings)) setScoreSettingsPreviewRaw(null)
-      setScoreSettingsRaw(() => safeSettings)
-      return true
-    },
-    [normalizeScoreSettingsInput, scoreSettings],
-  )
+  const applyScoreSettings = useCallback((settings: ScoreSettings): boolean => {
+    const safeSettings = validateScoreSettingsForCalculation(settings)
+    if (safeSettings === null) return false
+    setScoreSettingsPreviewRaw(null)
+    setScoreSettingsRaw(safeSettings)
+    return true
+  }, [])
 
   // 画面操作からスコア設定を保存し、成功したときだけ画面へ反映する
-  const setScoreSettings = useCallback(
-    (settings: ScoreSettings): boolean => {
-      const safeSettings = normalizeScoreSettingsInput(settings)
-      if (safeSettings === null) return false
+  const setScoreSettings = useCallback((settings: ScoreSettings): boolean => {
+    const safeSettings = validateScoreSettingsForCalculation(settings)
+    if (safeSettings === null) return false
 
-      // 保存成功後だけ画面を更新し、保存内容と表示を一致させる
-      if (!saveScoreSettings(safeSettings)) return false
-      setScoreSettingsPreviewRaw(null)
-      setScoreSettingsRaw(() => safeSettings)
-      return true
-    },
-    [normalizeScoreSettingsInput],
-  )
+    // 保存成功後だけ画面を更新し、保存内容と表示を一致させる
+    if (!saveScoreSettings(safeSettings)) return false
+    setScoreSettingsPreviewRaw(null)
+    setScoreSettingsRaw(() => safeSettings)
+    return true
+  }, [])
 
   // スコア計算とフィルタリングを実行する
-  const { cardResults, cardScores, calculateForCard } = useCardScores(
+  const { effectiveCounts, getCardResult, cardScores, calculateForCard } = useCardScores(
     userCards.allCards,
     userCards.allCardByName,
     effectiveScoreSettings,
@@ -177,6 +135,7 @@ export function useAppState() {
     // 最新の計算条件を保持する
     calculationInputRef.current = calculationInput
   }, [calculationInput])
+  const getCalculationInput = useCallback(() => calculationInputRef.current, [])
   const getCalculationSnapshot = useCallback(() => {
     // 呼び出しごとに新しい計算条件を作り、比較条件どうしで値を共有しない
     return createCalculationSnapshot(calculationInputRef.current)
@@ -184,11 +143,11 @@ export function useAppState() {
 
   // クリック時は最新の計算結果を使う
   // 結果が変わるたびにクリック処理は作り直さない
-  const cardResultsRef = useRef(cardResults)
-  useEffect(() => {
+  const getCardResultRef = useRef(getCardResult)
+  useLayoutEffect(() => {
     // クリック処理を作り直さず、最新の計算結果だけを参照する
-    cardResultsRef.current = cardResults
-  }, [cardResults])
+    getCardResultRef.current = getCardResult
+  }, [getCardResult])
 
   // --- イベントハンドラ ---
 
@@ -204,7 +163,7 @@ export function useAppState() {
   const handleScoreClick = useCallback(
     (card: SupportCard, e: React.MouseEvent) => {
       e.stopPropagation()
-      const result = cardResultsRef.current.get(card.name) ?? createEmptyResult(card)
+      const result = getCardResultRef.current(card.name) ?? createEmptyResult(card)
       setScoreBreakdown({ card, result })
     },
     [setScoreBreakdown],
@@ -231,6 +190,7 @@ export function useAppState() {
     unitSettings,
     // 現在値を固定した計算条件の生成
     getCalculationSnapshot,
+    getCalculationInput,
     // スコア設定・計算結果・凸数
     scores: {
       scoreSettings: effectiveScoreSettings,
@@ -243,7 +203,8 @@ export function useAppState() {
       cardUncaps: uncaps.cardUncaps,
       setCardUncaps: uncaps.setCardUncaps,
       applyCardUncaps: uncaps.applyCardUncaps,
-      cardResults,
+      effectiveCounts,
+      getCardResult,
       cardScores,
       calculateForCard,
       countCustom,

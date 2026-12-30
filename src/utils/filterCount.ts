@@ -1,4 +1,4 @@
-import type { FilterState } from '../types/filter'
+import type { PersistedFilterState } from '../types/app'
 
 /**
  * 検索文字列を含む、現在適用中の絞り込み条件数を数える
@@ -6,18 +6,18 @@ import type { FilterState } from '../types/filter'
  * @param filters - 現在のフィルター状態
  * @returns 適用中の条件数
  */
-export function getActiveFilterCount(filters: FilterState): number {
+export function getActiveFilterCount(filters: PersistedFilterState): number {
   return (
-    filters.selectedRarities.size +
-    filters.selectedTypes.size +
-    filters.selectedPlans.size +
+    filters.rarities.length +
+    filters.types.length +
+    filters.plans.length +
     (filters.spOnly ? 1 : 0) +
-    filters.selectedAbilityKeywords.size +
-    filters.selectedEventFilters.size +
-    filters.selectedSources.size +
-    filters.selectedUncaps.size +
-    filters.selectedCountCustom.size +
-    filters.selectedCardExclusionFilters.size +
+    filters.abilityKeywords.length +
+    filters.eventFilters.length +
+    filters.sources.length +
+    filters.uncaps.length +
+    filters.countCustom.length +
+    filters.cardExclusionFilters.length +
     (filters.searchTerm.trim() ? 1 : 0)
   )
 }

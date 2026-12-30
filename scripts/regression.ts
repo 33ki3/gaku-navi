@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { writeRegressionSummary } from './regressionSummary.js'
+import { describeValidationOutcome, writeRegressionSummary } from './regressionSummary.js'
 import {
   type JsonObject,
   RegressionDevice,
@@ -235,7 +235,13 @@ function readSupportCardManifest(value: unknown): SupportCardManifestEntry[] | u
 /** cards.jsonを読み込み、カード名をアプリ内の安定keyとして内容hashを作る */
 async function loadSupportCardManifest(filename = path.join(projectRoot, 'src/data/json/cards.json')) {
   const cards: unknown = JSON.parse(await readFile(filename, 'utf8'))
-  return parseSupportCardManifest(cards)
+  // 省略形式への移行だけで全カードを更新扱いにしない。旧manifestと同じく個別の凸別値だけを含める
+  const { runnerImport } = await import('vite')
+  const { module } = await runnerImport<{ restoreCardDefinitions: (input: unknown) => unknown }>(
+    path.join(projectRoot, 'src/data/card/cardAsset.ts'),
+    { configFile: false },
+  )
+  return parseSupportCardManifest(module.restoreCardDefinitions(cards))
 }
 
 /** pIdol.jsonを一度読み、カード単位とアイドル単位の基準値へ変換する */
@@ -723,15 +729,15 @@ async function compareCapture(): Promise<void> {
 
   function buildMarkdown(report: RegressionReport): string {
     const lines = [
-      '# Gaku-Navi PR Regression Report',
+      '# 画面回帰テストの結果',
       '',
-      `Base: ${report.base?.commit ?? 'unavailable'}`,
-      `Head: ${report.head?.commit ?? 'unknown'}`,
+      `変更前 ${report.base?.commit ?? '取得できませんでした'}`,
+      `変更後 ${report.head?.commit ?? '不明'}`,
       '',
-      '## Validation',
-      `Head build and regression: ${report.validation.head}`,
-      `Head E2E: ${report.e2e ? `${report.e2e.passed} / ${report.e2e.total - report.e2e.skipped} passed · ${report.e2e.skipped} skipped` : 'not completed'}`,
-      `Capture failures: base ${report.captureFailures.base}, head ${report.captureFailures.head}`,
+      '## 検証結果',
+      `変更後のビルドと回帰テスト ${describeValidationOutcome(report.validation.head)}`,
+      `変更後の操作テスト ${report.e2e ? `${report.e2e.passed} / ${report.e2e.total - report.e2e.skipped} 件成功 · ${report.e2e.skipped} 件スキップ` : '未完了'}`,
+      `画面取得の失敗件数 変更前 ${report.captureFailures.base}件、変更後 ${report.captureFailures.head}件`,
       '',
     ]
 
@@ -739,62 +745,62 @@ async function compareCapture(): Promise<void> {
       (total, count) => total + count,
       0,
     )
-    lines.push('## Visual comparison', '')
+    lines.push('## 画面の比較', '')
     if (!report.baselineAvailable) {
-      lines.push('⚠️ Visual comparison skipped because base observations are unavailable.', '')
+      lines.push('⚠️ 変更前の記録がないため画面比較を省略しました。', '')
     } else if (totalVisualComparisonCount === 0) {
-      lines.push('⚠️ No screenshots were compared.', '')
+      lines.push('⚠️ 比較できる画像がありません。', '')
     } else if (report.visualChanges.length === 0) {
-      lines.push(`✅ No visual differences detected (${totalVisualComparisonCount} screenshots compared).`, '')
+      lines.push(`✅ ${totalVisualComparisonCount}枚を比較し、画面差分はありませんでした。`, '')
     } else {
-      lines.push(`❌ Visual differences detected: ${report.visualChanges.length} scenario/device pairs.`, '')
+      lines.push(`⚠️ 画面差分あり（端末別に計${report.visualChanges.length}件）`, '')
     }
 
-    lines.push('## Support card data', '')
+    lines.push('## サポートカードデータ', '')
     if (!report.supportCardDataChanges.available) {
-      lines.push('Card data comparison is unavailable because a base card catalog was not captured.', '')
+      lines.push('変更前のカード一覧がないため比較できません。', '')
     } else {
       const { added, removed, updated } = report.supportCardDataChanges
-      lines.push(`Added: ${added.length} · Removed: ${removed.length} · Updated: ${updated.length}`, '')
-      for (const name of added) lines.push(`- Added: ${name}`)
-      for (const name of removed) lines.push(`- Removed: ${name}`)
-      for (const name of updated) lines.push(`- Updated: ${name}`)
+      lines.push(`追加 ${added.length} · 削除 ${removed.length} · 更新 ${updated.length}`, '')
+      for (const name of added) lines.push(`- 追加 ${name}`)
+      for (const name of removed) lines.push(`- 削除 ${name}`)
+      for (const name of updated) lines.push(`- 更新 ${name}`)
       if (added.length || removed.length || updated.length) lines.push('')
     }
 
-    lines.push('## P-idol achievement data', '')
+    lines.push('## Pアイドルアチーブ', '')
     if (!report.pIdolDataChanges.available) {
-      lines.push('P-idol data comparison is unavailable because a base P-idol catalog was not captured.', '')
+      lines.push('変更前のPアイドル一覧がないため比較できません。', '')
     } else {
       const { added, removed, updated } = report.pIdolDataChanges
-      lines.push(`Added: ${added.length} · Removed: ${removed.length} · Updated: ${updated.length}`, '')
-      for (const pIdol of added) lines.push(`- Added: ${pIdol.idolId} / ${pIdol.name}`)
-      for (const pIdol of removed) lines.push(`- Removed: ${pIdol.idolId} / ${pIdol.name}`)
-      for (const pIdol of updated) lines.push(`- Updated: ${pIdol.idolId} / ${pIdol.name}`)
+      lines.push(`追加 ${added.length} · 削除 ${removed.length} · 更新 ${updated.length}`, '')
+      for (const pIdol of added) lines.push(`- 追加 ${pIdol.idolId} / ${pIdol.name}`)
+      for (const pIdol of removed) lines.push(`- 削除 ${pIdol.idolId} / ${pIdol.name}`)
+      for (const pIdol of updated) lines.push(`- 更新 ${pIdol.idolId} / ${pIdol.name}`)
       if (added.length || removed.length || updated.length) lines.push('')
     }
 
-    lines.push('## Idol selector', '')
+    lines.push('## アイドル選択欄', '')
     if (!report.idolSelectorChanges.available) {
-      lines.push('Idol selector comparison is unavailable because a base IdolId catalog was not captured.', '')
+      lines.push('変更前のアイドル一覧がないため比較できません。', '')
     } else {
       const { added, removed } = report.idolSelectorChanges
-      lines.push(`Added: ${added.length} · Removed: ${removed.length}`, '')
-      for (const idolId of added) lines.push(`- Added: ${idolId}`)
-      for (const idolId of removed) lines.push(`- Removed: ${idolId}`)
+      lines.push(`追加 ${added.length} · 削除 ${removed.length}`, '')
+      for (const idolId of added) lines.push(`- 追加 ${idolId}`)
+      for (const idolId of removed) lines.push(`- 削除 ${idolId}`)
       if (added.length || removed.length) lines.push('')
     }
 
     if (!report.baselineAvailable) {
       // 比較相手がない初回導入では、headのシナリオ一覧を情報表示する
       lines.push(
-        'Base observations are unavailable. Visual comparison is skipped until a base capture succeeds.',
+        '変更前の記録がないため画面比較を省略しました。',
         '',
-        `Scenarios captured for the initial baseline (informational): ${report.newScenarios.length}`,
+        `初回の基準として記録したシナリオ数 ${report.newScenarios.length}`,
         '',
       )
       if (report.newScenarios.length === 0) {
-        lines.push('No scenarios were captured.', '')
+        lines.push('記録されたシナリオはありません。', '')
       } else {
         for (const scenario of report.newScenarios) {
           lines.push(`- ${scenario.id}${scenario.description ? `: ${scenario.description}` : ''}`)
@@ -803,37 +809,34 @@ async function compareCapture(): Promise<void> {
       }
     } else {
       // 基準値がある場合は、シナリオ定義・画面・計算の差を分けて表示する
-      lines.push(`Compared scenarios: ${report.comparedScenarioCount}`, '')
+      lines.push(`比較したシナリオ数 ${report.comparedScenarioCount}`, '')
       lines.push(
-        `New: ${report.newScenarios.length} · Removed: ${report.removedScenarios.length} · Definition changed: ${report.definitionChanges.length}`,
+        `新規 ${report.newScenarios.length} · 削除 ${report.removedScenarios.length} · 定義変更 ${report.definitionChanges.length}`,
         '',
       )
-      for (const scenario of report.newScenarios) lines.push(`- New: ${scenario.id}`)
-      for (const scenario of report.removedScenarios) lines.push(`- Removed: ${scenario.id}`)
-      for (const scenario of report.definitionChanges) lines.push(`- Definition changed: ${scenario.id}`)
+      for (const scenario of report.newScenarios) lines.push(`- 新規 ${scenario.id}`)
+      for (const scenario of report.removedScenarios) lines.push(`- 削除 ${scenario.id}`)
+      for (const scenario of report.definitionChanges) lines.push(`- 定義変更 ${scenario.id}`)
       if (report.newScenarios.length || report.removedScenarios.length || report.definitionChanges.length)
         lines.push('')
-      lines.push(
-        'For each scenario, PC is shown when desktop changes; otherwise iOS represents both mobile viewports, and Android is shown only when it is the only changed device.',
-        '',
-      )
+      lines.push('同じシナリオで複数端末に差分がある場合は、PC、iOS、Androidの順に代表画像を選びます。', '')
       // 成功した比較数は両モバイル端末分を保ち、差分の表示だけをシナリオごとに集約する
       const mobileVisualChanges = report.visualChanges.filter((change) => change.device !== RegressionDevice.Desktop)
       const displayedMobileVisualChanges = selectRepresentativeDeviceChanges(mobileVisualChanges)
       const visualGroups = [
         {
-          title: 'Desktop (PC)',
+          title: 'PC',
           comparisonCount: report.visualComparisonCount[RegressionDevice.Desktop],
-          comparisonSummary: `Compared screenshots: ${report.visualComparisonCount[RegressionDevice.Desktop]}`,
+          comparisonSummary: `比較画像数 ${report.visualComparisonCount[RegressionDevice.Desktop]}`,
           changes: report.visualChanges.filter((change) => change.device === RegressionDevice.Desktop),
           hasSuppressedChanges: false,
         },
         {
-          title: 'Mobile (iOS / Android)',
+          title: 'スマートフォン（iOS / Android）',
           comparisonCount:
             report.visualComparisonCount[RegressionDevice.IPhone] +
             report.visualComparisonCount[RegressionDevice.Android],
-          comparisonSummary: `Compared screenshots: iOS ${report.visualComparisonCount[RegressionDevice.IPhone]} · Android ${report.visualComparisonCount[RegressionDevice.Android]}`,
+          comparisonSummary: `比較画像数 iOS ${report.visualComparisonCount[RegressionDevice.IPhone]} · Android ${report.visualComparisonCount[RegressionDevice.Android]}`,
           changes: displayedMobileVisualChanges,
           hasSuppressedChanges: displayedMobileVisualChanges.length < mobileVisualChanges.length,
         },
@@ -841,40 +844,38 @@ async function compareCapture(): Promise<void> {
       for (const group of visualGroups) {
         const status =
           group.comparisonCount === 0
-            ? '⚠️ comparison unavailable'
+            ? '⚠️ 比較不可'
             : group.changes.length === 0
-              ? '✅ no visual differences'
-              : `❌ ${group.changes.length} visual differences`
+              ? '✅ 画面差分なし'
+              : `⚠️ 画面差分${group.changes.length}件`
         lines.push(`## ${group.title} · ${status}`, group.comparisonSummary, '')
         if (group.comparisonCount === 0) {
-          lines.push('No base screenshots were available for comparison.', '')
+          lines.push('比較できる変更前の画像がありません。', '')
           continue
         }
         if (group.changes.length === 0) {
           lines.push(
-            group.hasSuppressedChanges
-              ? 'Mobile changes are represented in the desktop section.'
-              : 'No visual changes detected.',
+            group.hasSuppressedChanges ? 'スマートフォンの差分はPCの欄にまとめています。' : '画面差分はありません。',
             '',
           )
         }
         for (const change of group.changes) {
           const details =
             typeof change.changedPixels === 'number' && typeof change.changedRatio === 'number'
-              ? `: ${(change.changedRatio * 100).toFixed(2)}% changed (${change.changedPixels} pixels)`
-              : ': image dimensions changed'
+              ? `: ${(change.changedRatio * 100).toFixed(2)}%の差分（${change.changedPixels}画素）`
+              : ' 画像サイズ変更'
           const deviceLabel = regressionDeviceLabels[change.device]
-          lines.push(`- ❌ ${change.scenarioId} (${deviceLabel})${details}`, '')
+          lines.push(`- ⚠️ ${change.scenarioId} (${deviceLabel})${details}`, '')
         }
       }
-      lines.push('## UI display changes', '')
+      lines.push('## 画面の表示値の変化', '')
       const displayedUiChanges = selectRepresentativeDeviceChanges(report.uiChanges)
-      if (displayedUiChanges.length === 0) lines.push('No UI observation changes detected.', '')
+      if (displayedUiChanges.length === 0) lines.push('表示値の差分はありません。', '')
       for (const change of displayedUiChanges) {
         lines.push(`### ${change.scenarioId} · ${change.device}`, '')
         for (const field of change.changes) {
-          const before = JSON.stringify(field.before) ?? 'undefined'
-          const after = JSON.stringify(field.after) ?? 'undefined'
+          const before = JSON.stringify(field.before) ?? 'なし'
+          const after = JSON.stringify(field.after) ?? 'なし'
           const delta = typeof field.delta === 'number' ? ` (${field.delta >= 0 ? '+' : ''}${field.delta})` : ''
           lines.push(`- ${field.path}: ${before} → ${after}${delta}`)
         }
@@ -882,7 +883,7 @@ async function compareCapture(): Promise<void> {
       }
     }
 
-    lines.push('Differences are informational and do not fail CI.', '')
+    lines.push('差分は参考情報です。差分があるだけで検証が失敗することはありません。', '')
     return `${lines.join('\n')}\n`
   }
 

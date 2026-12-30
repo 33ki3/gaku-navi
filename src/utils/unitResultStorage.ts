@@ -6,7 +6,7 @@
  */
 import * as constant from '../constant'
 import type { SupportCard } from '../types/card'
-import type { UnitResult } from '../types/unit'
+import type { UnitMember, UnitResult } from '../types/unit'
 import { isStoredUnitResult } from './unitResultStorageValidation'
 
 /** 保存結果の復元状態 */
@@ -69,7 +69,7 @@ export function loadUnitResult(cardByName: Map<string, SupportCard>): LoadedUnit
     const parsed: unknown = JSON.parse(raw)
     if (!isStoredUnitResult(parsed)) return EMPTY_LOADED_RESULT
 
-    const members: UnitResult['members'] = []
+    const members: UnitMember[] = []
     for (const storedMember of parsed.members) {
       const card = cardByName.get(storedMember.cardName)
       if (card === undefined) return EMPTY_LOADED_RESULT

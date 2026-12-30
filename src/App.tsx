@@ -4,11 +4,12 @@
  * 状態管理と各表示領域の組み合わせだけを担当する
  * ページ本体・モーダル・設定パネル・複雑な操作は専用ファイルが担当する
  */
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 
 import { AppModals } from './components/app/AppModals'
 import { AppPageContent } from './components/app/AppPageContent'
 import { AppSettingsPanels } from './components/app/AppSettingsPanels'
+import { ErrorBoundary } from './components/ui/ErrorBoundary'
 import { PageLoadingFallback } from './components/ui/PageLoadingFallback'
 import * as constant from './constant'
 import { CardDataProvider, CardUIProvider, EffectiveActionCountsContext } from './contexts/CardContext'
@@ -19,6 +20,7 @@ import { useApplicationCommands } from './hooks/useApplicationCommands'
 import { useApplicationUi } from './hooks/useApplicationUi'
 import { useApplicationWebMcp } from './hooks/useApplicationWebMcp'
 import { useAppOptions } from './hooks/useAppOptions'
+import type { CardImportSession } from './types/cardRecognition'
 import * as enums from './types/enums'
 import * as lazyModules from './utils/lazyModules'
 import { preloadAllLazyModules } from './utils/lazyPreload'
@@ -27,6 +29,7 @@ import { loadPresets } from './utils/presetHelpers'
 
 // モーダルと同じ表示入口を使い、先読み済みなら同期表示、解決前ならSuspenseで待つ
 const AchievementCalculatorPage = createPreloadedComponent(lazyModules.loadAchievementCalculatorPage)
+const CardImportPage = createPreloadedComponent(lazyModules.loadCardImportPage)
 
 /** エクスポート対象の保存値からインポート画面用の状態を作る */
 function loadImportState(): Record<string, string | null> {
@@ -49,6 +52,9 @@ function loadImportState(): Record<string, string | null> {
 function App() {
   // 表示中の画面はアプリ内の状態で切り替え、URLやブラウザ履歴へ反映しない
   const [activePage, navigateToPage] = useState<enums.AppPage>(enums.AppPage.SupportList)
+
+  const cardImport = useRef<CardImportSession>(null)
+  const showList = () => navigateToPage(enums.AppPage.SupportList)
 
   // 初期画面のcommitと描画機会を優先し、その後にメニュー・モーダル・計算機の表示準備を進める
   useEffect(() => {
@@ -96,6 +102,8 @@ function App() {
   const { navigation, closeUnitSimulator, registerMobileNavigationShow, selection, cardListMode, cardInteractions } =
     applicationUi
   useApplicationWebMcp({
+    navigateToPage,
+    cardImport,
     achievementCommands: achievementControls.commands,
     achievementQuery: achievementControls.query,
     selectedAchievementIdolId,
@@ -119,6 +127,21 @@ function App() {
 
   // ページIDごとに表示を選び、共有状態と外部操作の登録はページ切り替え中も保持する
   switch (activePage) {
+    case enums.AppPage.CardImport:
+      return (
+        <ErrorBoundary onCancel={showList}>
+          <Suspense fallback={<PageLoadingFallback />}>
+            {/* スクショで読み取った凸数の確認と一括反映 */}
+            <CardImportPage
+              ref={cardImport}
+              current={state.scores.cardUncaps}
+              onSave={state.scores.setCardUncaps}
+              onBack={showList}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )
+
     case enums.AppPage.AchievementCalculator:
       return (
         <Suspense fallback={<PageLoadingFallback />}>
@@ -126,7 +149,7 @@ function App() {
             controls={achievementControls}
             selectedIdolId={selectedAchievementIdolId}
             onSelectIdol={setSelectedAchievementIdolId}
-            onBack={() => navigateToPage(enums.AppPage.SupportList)}
+            onBack={showList}
           />
         </Suspense>
       )

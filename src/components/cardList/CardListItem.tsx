@@ -166,7 +166,6 @@ export const CardListItem = memo(function CardListItem({
               value={uncap}
               onChange={handleUncapChange}
               disabled={isUnitCardSelectMode || isCardExclusionEditMode}
-              activeClass="bg-amber-400 text-amber-900"
               inactiveClass="bg-slate-100 text-slate-400 hover:bg-slate-200"
             />
           </div>

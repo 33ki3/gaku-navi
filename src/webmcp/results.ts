@@ -15,8 +15,9 @@ import type {
   ScoreSettings,
   SupportCard,
 } from '../types/card'
-import { SourceType } from '../types/enums'
+import * as enums from '../types/enums'
 import type { UnitResult, UnitSimulatorSettings } from '../types/unit'
+import { normalizeCardSearch } from '../utils/cardSearch'
 import { getAbilityNameLabelKey } from '../utils/display/effectLabels'
 import { getActiveFilterCount } from '../utils/filterCount'
 import { isRecord } from '../utils/valueValidation'
@@ -190,8 +191,8 @@ export function createCardSearchText(card: SupportCard): string {
   }
   for (const event of card.events) fields.push(event.title, event.effect_type)
   fields.push(card.p_item?.name, card.skill_card?.name, ...labels)
-  const text = fields.join(' ').toLowerCase()
-  if (card.source !== SourceType.User) searchTextByCard.set(card, text)
+  const text = normalizeCardSearch(fields.join(' '))
+  if (card.source !== enums.SourceType.User) searchTextByCard.set(card, text)
   return text
 }
 
@@ -460,6 +461,19 @@ export function createCurrentAppState(
   // 要求されたセクションだけを追加し、不要なカード情報を返さない
   for (const section of options.sections) {
     switch (section) {
+      case webMcp.WebMcpCurrentAppStateSection.CardImport: {
+        const query = runtime.getCardImport?.()
+        const tab = options.importTab ?? query?.summary.tab ?? enums.CardImportTab.Changed
+        const { offset, limit } = options.cardMap
+        sections.card_import = query
+          ? {
+              tab,
+              items: query.list(tab, offset, limit),
+              pagination: createPageInfo(offset, limit, query.summary.counts[tab]),
+            }
+          : null
+        break
+      }
       case webMcp.WebMcpCurrentAppStateSection.Calculation:
         sections.calculation = createCalculationState(snapshot, options.cardMap)
         break
@@ -504,6 +518,7 @@ export function createCurrentAppState(
       },
       preferences,
       ui: {
+        ...(ui.cardImport && { cardImport: ui.cardImport }),
         selectedCardName: ui.selectedCardName,
         scoreSettingsOpen: ui.scoreSettingsOpen,
         simulatorOpen: ui.simulatorOpen,

@@ -5,13 +5,27 @@
  * 画面スタイルに該当しない汎用的な値をまとめたファイル
  */
 
-import { DifficultyType, ScenarioType, UncapType } from '../types/enums'
+import { DifficultyType, ScenarioType, UncapType } from '../types/enums.ts'
 
 /** 既定の凸数（4凸）。新しいサポートを表示するときの初期値 */
 export const DEFAULT_UNCAP = UncapType.Four
 
 /** 未所持を除く0〜4凸。比較用の一括採点と点数列をこの順序で対応付ける */
 export const OWNED_UNCAPS = Object.values(UncapType).filter((level) => level !== UncapType.NotOwned)
+
+/** カードの横幅を高さで割った値 */
+export const CARD_FRAME_RATIO = 16 / 9
+/** 枠の各辺で、縁と余白の明るさを比べる点数 */
+export const CARD_EDGE_SAMPLES = 14
+/** 同じ辺と認めるために輝度差が必要な最小の点数 */
+export const CARD_EDGE_MIN_MATCHES = 9
+/** 一覧で隣り合う枠のずれとすき間の許容幅。カードの高さを1とする */
+export const CARD_LIST_GAP_RATIO = 0.2
+
+/** 絵柄の第一候補を確定できる最低の類似度。正解確率とは異なる */
+export const CARD_MATCH_THRESHOLD = 0.87
+/** 絵柄が似たカードを区別するために必要な、第一候補と次点の類似度の差 */
+export const CARD_MATCH_MARGIN = 0.075
 
 /** サポートごとの凸数を保存するキー。サポート名と凸数の対応表をJSONで保存する */
 export const UNCAP_STORAGE_KEY = 'gaku-navi-card-uncaps'
@@ -117,11 +131,11 @@ export const DEFAULT_SCENARIO = ScenarioType.Hajime
 export const DEFAULT_DIFFICULTY = DifficultyType.Legend
 
 /** マシュマロ（匿名フィードバック）の URL */
-export const MARSHMALLOW_URL = import.meta.env.VITE_FEEDBACK_URL
+export const MARSHMALLOW_URL = import.meta.env?.VITE_FEEDBACK_URL
 /** GitHub リポジトリの URL */
-export const GITHUB_URL = import.meta.env.VITE_GITHUB_URL
+export const GITHUB_URL = import.meta.env?.VITE_GITHUB_URL
 /** X（旧Twitter）のアカウント URL */
-export const X_URL = import.meta.env.VITE_X_URL
+export const X_URL = import.meta.env?.VITE_X_URL
 
 /** パーセント→倍率変換の除数。100% → 1.0 に変換するときに使う */
 export const PERCENT_DIVISOR = 100

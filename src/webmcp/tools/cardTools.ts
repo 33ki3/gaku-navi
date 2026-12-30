@@ -1,5 +1,6 @@
 /** サポートカードの検索・詳細・点数取得を行うWebMCPツール */
 import i18n from '../../i18n'
+import { normalizeCardSearch } from '../../utils/cardSearch'
 import * as webMcpConstant from '../constants'
 import type { WebMcpToolFactoryContext } from '../context'
 import { readCalculationInput, withOptionalDetails } from '../context'
@@ -60,7 +61,7 @@ export function createCardTools(context: WebMcpToolFactoryContext): WebMcpToolDe
             WebMcpErrorCode.InvalidInput,
             i18n.t('webmcp.messages.invalid_search_limit', { max: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET }),
           )
-        const query = (queryValue ?? '').trim().toLowerCase()
+        const query = normalizeCardSearch((queryValue ?? '').trim())
         const allCards = context.getRuntime().getCards()
         const cards = query ? allCards.filter((card) => createCardSearchText(card).includes(query)) : allCards
         return {

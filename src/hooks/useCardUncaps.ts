@@ -36,25 +36,30 @@ interface CardUncapsState {
  */
 export function useCardUncaps(): CardUncapsState {
   // ブラウザの保存領域から保存済みの凸数データを読み込む
-  const [cardUncaps, setCardUncapsState] = useState<Record<string, UncapType>>(() => loadCardUncaps())
+  const [{ cardUncaps, pending }, setCardUncapsState] = useState(() => ({
+    cardUncaps: loadCardUncaps(),
+    pending: false,
+  }))
 
-  // 凸数が変わるたびにブラウザの保存領域に保存する（連続操作をまとめる待機付き）
+  // 手入力だけを遅延保存する。復元や一括反映の後に、別タブの変更を古い値で上書きしない
   useEffect(() => {
-    // 連続クリックでは保存をまとめ、最後に選んだ凸数だけを保存する
+    if (!pending) return
     const timer = setTimeout(() => {
       saveCardUncaps(cardUncaps)
     }, constant.FILTER_SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [cardUncaps])
+  }, [cardUncaps, pending])
 
   // 別タブで変更された凸数を、リロードせずに現在の画面へ反映する
-  useStorageEvent(constant.UNCAP_STORAGE_KEY, () => setCardUncapsState(loadCardUncaps()))
+  useStorageEvent(constant.UNCAP_STORAGE_KEY, () =>
+    setCardUncapsState({ cardUncaps: loadCardUncaps(), pending: false }),
+  )
 
   // 特定サポートの凸数を更新する
   const setCardUncap = useCallback((cardName: string, uncap: UncapType) => {
     // カード名が空、または凸数の選択肢外なら画面へ入れない
     if (cardName.trim() === '' || !isUncapRecord({ [cardName]: uncap })) return
-    setCardUncapsState((prev) => ({ ...prev, [cardName]: uncap }))
+    setCardUncapsState((prev) => ({ cardUncaps: { ...prev.cardUncaps, [cardName]: uncap }, pending: true }))
   }, [])
 
   /** 複数サポートの凸数を置き換える */
@@ -64,14 +69,14 @@ export function useCardUncaps(): CardUncapsState {
     const nextUncaps = { ...uncaps }
     // 保存成功を確認してから画面を更新し、保存内容と表示の不一致を作らない
     if (!saveCardUncaps(nextUncaps)) return false
-    setCardUncapsState(nextUncaps)
+    setCardUncapsState({ cardUncaps: nextUncaps, pending: false })
     return true
   }, [])
 
   // 保存を行わず、インポートやcommandで確定した凸数だけを画面へ反映する
   const applyCardUncaps = useCallback((uncaps: Record<string, UncapType>): boolean => {
     if (!isUncapRecord(uncaps)) return false
-    setCardUncapsState({ ...uncaps })
+    setCardUncapsState({ cardUncaps: { ...uncaps }, pending: false })
     return true
   }, [])
 

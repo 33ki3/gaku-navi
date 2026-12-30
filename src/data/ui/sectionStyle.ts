@@ -25,6 +25,10 @@ const uncapSelectorStyle: Record<UncapSelectorVariantType, UncapSelectorStyle> =
     button:
       'flex-1 min-w-0 overflow-x-auto scrollbar-none py-0.5 rounded text-[10px] font-bold whitespace-nowrap text-center',
   },
+  [UncapSelectorVariantType.Segmented]: {
+    gap: 'relative gap-0 flex-nowrap rounded-lg border-4 border-slate-100 bg-slate-100',
+    button: 'relative min-h-10 min-w-0 flex-1 rounded-md text-sm font-bold whitespace-nowrap',
+  },
   [UncapSelectorVariantType.Detail]: {
     gap: 'gap-1 sm:gap-2 flex-nowrap',
     button:

@@ -20,11 +20,33 @@ export function createUiTools(context: WebMcpToolFactoryContext): WebMcpToolDefi
       description: i18n.t('webmcp.tools.control_app_ui.description'),
       inputSchema: uiCommandSchema,
       annotations: uiAnnotations,
-      execute: async (input) => {
+      execute: async (input, options) => {
         // 画面操作の入力を確認してから、対象カードが存在するかを調べる
         const command = parseWebMcpUiCommand(input)
         if (command === null) {
           return context.createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.ui_command_invalid'))
+        }
+        if (command.action === enums.ApplicationUiAction.EditCardImport) {
+          if (context.isExecutionAborted(options)) {
+            return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.card_import_aborted'))
+          }
+          const session = context.getRuntime().getCardImport?.()
+          const result = session?.edit(command)
+          if (!session || result === enums.CardImportEditResult.Stale) {
+            return context.createToolError(WebMcpErrorCode.Stale, i18n.t('webmcp.messages.card_import_stale'))
+          }
+          if (result !== enums.CardImportEditResult.Changed) {
+            return context.createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.card_import_invalid'))
+          }
+          // 画面が次の候補一覧を確定するまで待ち、続けて読み取ったときに古い結果を返さない
+          const updated = await context.waitForStateCondition(
+            () => context.getRuntime().getCardImport?.()?.list !== session.list,
+          )
+          const summary = context.getRuntime().getUiState().cardImport
+          if (!updated || !summary) {
+            return context.createToolError(WebMcpErrorCode.StateSyncTimeout, i18n.t('webmcp.messages.ui_sync_timeout'))
+          }
+          return { changed: true, saved: false, cardImport: summary }
         }
         if (
           command.action === enums.ApplicationUiAction.ShowCard ||

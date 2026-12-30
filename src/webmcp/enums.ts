@@ -19,6 +19,12 @@ export const WebMcpSchemaField = {
   CardCountCustom: 'cardCountCustom',
   /** カード一覧のページ指定 */
   CardMap: 'cardMap',
+  /** スクショの結果から取得する区分 */
+  ImportTab: 'importTab',
+  /** 画像の取り込みで修正する行 */
+  RowId: 'rowId',
+  /** 画像で確認した凸数 */
+  Uncap: 'uncap',
   /** サポートカード名 */
   CardName: 'cardName',
   /** 最適編成候補からの除外条件 */
@@ -329,6 +335,8 @@ export type WebMcpCardDetailSectionType = (typeof WebMcpCardDetailSection)[keyof
 
 /** 現在状態取得で指定できる公開セクション */
 export const WebMcpCurrentAppStateSection = {
+  /** 画像入力の候補。画像やファイル名は含めない */
+  CardImport: 'card_import',
   /** 計算条件・凸数・回数調整 */
   Calculation: 'calculation',
   /** カード一覧の絞り込み・並び替え */

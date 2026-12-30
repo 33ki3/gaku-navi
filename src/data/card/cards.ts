@@ -3,6 +3,7 @@ import type { Ability, SupportCard, SupportCardDefinition, SupportEvent } from '
 import { CardType, EventEffectType } from '../../types/enums'
 import { deriveAbilityConfig } from '../../utils/abilityDeriver'
 import { resolveAbilityValues } from '../../utils/abilityValueResolver'
+import { normalizeCardSearch } from '../../utils/cardSearch'
 import { ABILITY_WITHOUT_PARAMETER_TYPE, MASTER_ABILITY_FLAGS } from './abilityConfig'
 import { ABILITY_MAX_COUNT } from './abilitySlot'
 import {
@@ -11,6 +12,7 @@ import {
   deriveSupportEventEffectType,
   getSupportEventParamValue,
 } from './supportEventMetadata'
+import { type TypeDisplayEntry, getTypeEntry } from './typeDisplay'
 
 /** 開発時も本番もカードごとの配列を受け取り、凸別値を含む計算用データにする */
 export function inflateCards(rawCards: unknown): SupportCard[] {
@@ -67,7 +69,23 @@ function restoreCard(card: SupportCardDefinition): SupportCard {
  */
 export let AllCards: SupportCard[] = []
 
+let cardNames: Map<string, { type: TypeDisplayEntry; searchKey: string }> | undefined
+
+/**
+ * スクショの結果表示と候補検索で使うタイプ色と検索語を、最初の参照時にまとめて作る
+ *
+ * @param name マスターに登録された表示名
+ * @returns タイプの表示情報と正規化した検索語。マスターにない名前ではundefined
+ */
+export function getCardNameEntry(name: string) {
+  cardNames ??= new Map(
+    AllCards.map((card) => [card.name, { type: getTypeEntry(card.type), searchKey: normalizeCardSearch(card.name) }]),
+  )
+  return cardNames.get(name)
+}
+
 /** 外部から読み込んだカードデータを、アプリ全体で使う形へ初期化する */
 export function initializeCards(rawCards: unknown): void {
   AllCards = inflateCards(rawCards)
+  cardNames = undefined
 }

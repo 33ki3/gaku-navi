@@ -109,12 +109,24 @@ function getUserData(date: Date, selectedKeys: readonly ExportKey[]): ExportData
  * ユーザーデータをJSONファイルとしてダウンロードする
  *
  * @param selectedKeys 入出力対象にする保存キー。省略時は全対象
+ * @param options - 初回の一括変更前には、未編集の空の凸数表も復元できるようにする
  * @returns 戻り値なし
  */
-export function exportUserData(selectedKeys: readonly ExportKey[] = data.EXPORT_KEYS): void {
+export function exportUserData(
+  selectedKeys: readonly ExportKey[] = data.EXPORT_KEYS,
+  options?: { includeEmptyUncaps?: boolean },
+): void {
   const date = new Date()
+  const backup = getUserData(date, selectedKeys)
+  if (
+    options?.includeEmptyUncaps &&
+    selectedKeys.includes(constant.UNCAP_STORAGE_KEY) &&
+    localStorage.getItem(constant.UNCAP_STORAGE_KEY) === null
+  ) {
+    backup.data[constant.UNCAP_STORAGE_KEY] = {}
+  }
   // ファイルは整形用の改行・字下げを付けず、項目名と値を保持したまま容量を抑える
-  const blob = new Blob([JSON.stringify(getUserData(date, selectedKeys))], { type: constant.EXPORT_MIME_TYPE })
+  const blob = new Blob([JSON.stringify(backup)], { type: constant.EXPORT_MIME_TYPE })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url

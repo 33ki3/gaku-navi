@@ -1,5 +1,5 @@
 /** スクショを確認用の候補へ変換し、利用者が選んだ凸数だけを一括で更新する */
-import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { type Ref, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as constant from '../../constant'
 import { useScreenshotReader } from '../../hooks/cardRecognition/useScreenshotReader'
@@ -109,6 +109,40 @@ export default function CardImportPage({ current, onSave, onBack, ref }: ImportP
   const active = groups[section].length ? section : Object.values(enums.CardImportTab).find((id) => groups[id].length)
 
   const canEdit = !progress && step.type === enums.CardImportPhase.Review
+
+  /** ファイル選択と貼り付けで、画像追加後のタブと未所持の選択状態を揃える */
+  function addScreenshots(files: File[]) {
+    if (!files.length) return
+    setError('')
+    // 画像の追加で未検出の範囲が変わるため、未所持にするカードは選び直してもらう
+    setMissingSelection(new Set())
+    setSection(enums.CardImportTab.Changed)
+    void scan(files)
+  }
+
+  const onPaste = useEffectEvent((event: ClipboardEvent) => {
+    const target = event.target
+    if (event.defaultPrevented || !event.clipboardData) return
+    // カード名の検索中はブラウザの文字貼り付けを優先する
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable || target.matches('input[type="search"], input[type="text"], textarea'))
+    )
+      return
+
+    const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'))
+    if (!images.length) return
+    event.preventDefault()
+    addScreenshots(images)
+  })
+
+  useEffect(() => {
+    // ファイル選択ボタンにフォーカスがなくても、画像を追加できる画面だけで受け付ける
+    if (!canEdit) return
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [canEdit])
+
   const access = useMemo(
     () => createReviewAccess(groups, baseline, canEdit ? updateRow : undefined),
     [groups, baseline, canEdit, updateRow],
@@ -229,12 +263,7 @@ export default function CardImportPage({ current, onSave, onBack, ref }: ImportP
                 const files = Array.from(event.target.files ?? [])
                 // 取り消した画像と同じファイルも再選択できるようにする
                 event.target.value = ''
-                setError('')
-                if (!files.length) return
-                // 画像が増減したときは、未検出の範囲を本人が再確認する
-                setMissingSelection(new Set())
-                setSection(enums.CardImportTab.Changed)
-                void scan(files)
+                addScreenshots(files)
               }}
             />
             <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
@@ -257,6 +286,7 @@ export default function CardImportPage({ current, onSave, onBack, ref }: ImportP
                     <UploadIcon className="size-5" />
                     {t('ui.card_import.choose')}
                   </button>
+                  <p className="hidden text-center text-sm text-slate-600 sm:block">{t('ui.card_import.paste')}</p>
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
                     {t('ui.card_import.tip')}
                   </p>

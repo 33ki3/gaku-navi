@@ -753,6 +753,15 @@ export const UncapType = {
 } as const
 export type UncapType = (typeof UncapType)[keyof typeof UncapType]
 
+/** 凸数を遅延保存する理由 */
+export const UncapSaveReason = {
+  /** 初回起動時に空の設定を作成する */
+  Initialize: 'initialize',
+  /** 一覧で変更した凸数を保存する */
+  Edit: 'edit',
+} as const
+export type UncapSaveReason = (typeof UncapSaveReason)[keyof typeof UncapSaveReason]
+
 /** WASMの呼び出しでエラーが起きた処理を識別する名前 */
 export const WasmOperation = {
   /** カードごとの単体点と提供アクションを一括で求める */

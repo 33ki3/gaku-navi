@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as constant from '../../constant'
 import { useCardUncaps } from '../../hooks/useCardUncaps'
+import { getUserDataJson } from '../../utils/exportImport'
 
 const key = constant.UNCAP_STORAGE_KEY
 const flush = () =>
@@ -19,6 +20,30 @@ afterEach(() => {
 })
 
 describe('凸数の保存', () => {
+  it('初回起動後は未編集でも空の凸数設定を保存し、データ管理のJSONに含める', () => {
+    renderHook(useCardUncaps)
+    expect(localStorage.getItem(key)).toBeNull()
+    flush()
+    expect(localStorage.getItem(key)).toBe('{}')
+    expect(JSON.parse(getUserDataJson()).data).toHaveProperty(key, {})
+  })
+
+  it('初回保存の待機中に別タブで登録された凸数は通知が届く前でも上書きしない', () => {
+    renderHook(useCardUncaps)
+    localStorage.setItem(key, '{"既存":2}')
+    flush()
+    expect(localStorage.getItem(key)).toBe('{"既存":2}')
+  })
+
+  it('別タブからの削除通知で初回保存を取り消し、空の設定を作り直さない', () => {
+    renderHook(useCardUncaps)
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }))
+    })
+    flush()
+    expect(localStorage.getItem(key)).toBeNull()
+  })
+
   it('既存値の読み込みや保存済みのデータ反映だけでは書き込まない', () => {
     localStorage.setItem(key, '破損')
     const { result } = renderHook(useCardUncaps)

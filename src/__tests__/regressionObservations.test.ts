@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { env } from 'node:process'
 
-import { expect, it } from 'vitest'
+import { expect, it, onTestFailed } from 'vitest'
 
 import {
   type TestOptimizerScenarioInput,
@@ -40,6 +40,7 @@ const allFourCardUncaps = Object.fromEntries(data.AllCards.map(({ name }) => [na
 interface CalculationObservation {
   id: string
   calculation: Record<string, unknown>
+  error?: string
   description?: string
   semanticInput?: Record<string, unknown>
   scenarioHash?: string
@@ -51,7 +52,6 @@ interface CalculationObservation {
       uncap: enums.UncapType
       isRental: boolean
       cardScore: number
-      parameterBonus: number
     }>
   }
 }
@@ -84,7 +84,7 @@ async function saveCalculationObservation(observation: CalculationObservation): 
   await writeFile(calculationPath, JSON.stringify(observation, null, 2))
 }
 
-/** 固定条件で最適編成を実行し、再比較できる入力と内部結果を保存する */
+/** 最適編成を実行し、失敗時にも対象の条件と理由を残す */
 async function observeOptimizer(
   id: string,
   description: string,
@@ -93,6 +93,15 @@ async function observeOptimizer(
     data.AllCards.map(({ name }) => [name, constant.DEFAULT_UNCAP]),
   ),
 ): Promise<void> {
+  onTestFailed(({ task }) =>
+    saveCalculationObservation({
+      id,
+      description,
+      semanticInput,
+      calculation: {},
+      error: task.result?.errors?.[0]?.message || '最適編成の計算に失敗しました',
+    }),
+  )
   const normalizedScoreSettings = normalizeScoreSettings(semanticInput.scoreSettings)
   if (!normalizedScoreSettings) throw new Error('testScoreSettings.json contains invalid score settings')
   const scoreSettings = normalizeScoreSettingsDerived(normalizedScoreSettings)
@@ -141,7 +150,6 @@ async function observeOptimizer(
         uncap,
         isRental,
         cardScore: cardResult.totalIncrease + supportSynergy,
-        parameterBonus: cardResult.parameterBonus,
       })),
     },
   })

@@ -1,6 +1,7 @@
 /** CP-SAT検証結果を復元し、ActionsレポートとPRコメントを準備する */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import {
   escapeLineupCell as escapeCell,
@@ -33,6 +34,13 @@ function findJsonFiles(directory: string): string[] {
     .sort((left, right) => left.localeCompare(right))
 }
 
+/** 以前の単一設定で保存したローカル結果と、複数組の結果を同じ形で扱う */
+function readProfiles(report: JsonRecord): JsonRecord[] {
+  return Array.isArray(report.randomizedProfiles)
+    ? report.randomizedProfiles.filter(isRecord)
+    : [report.randomizedProfile].filter(isRecord)
+}
+
 /** 独立したランナーからjob outputで受け取ったレポートを展開し、不正なシャードを除いて集計する */
 function readReportsFromJobOutputs(): ReportCases | null {
   const reportOutputs: [string, string | undefined][] = [
@@ -57,7 +65,7 @@ function readReportsFromJobOutputs(): ReportCases | null {
       const parsed: unknown = JSON.parse(reportJson)
       if (!isRecord(parsed) || !Array.isArray(parsed.cases)) throw new Error('report has no cases array')
       cases.push(...parsed.cases.filter(isRecord))
-      if (isRecord(parsed.randomizedProfile)) randomizedProfiles.push(parsed.randomizedProfile)
+      randomizedProfiles.push(...readProfiles(parsed))
       reportCount += 1
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -78,7 +86,7 @@ function readReportsFromDirectory(directory: string): ReportCases {
       const report: unknown = JSON.parse(readFileSync(path, 'utf8'))
       if (isRecord(report) && Array.isArray(report.cases)) {
         cases.push(...report.cases.filter(isRecord))
-        if (isRecord(report.randomizedProfile)) randomizedProfiles.push(report.randomizedProfile)
+        randomizedProfiles.push(...readProfiles(report))
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -115,6 +123,7 @@ function conditionLabel(result: JsonRecord): { scenario: string; variant: string
   const classType = typeLabel(result.classType)
   const splitMode = result.hifLessonSplitSub === true ? '半分割' : result.hifLessonSplitSub === false ? 'サブ指定' : ''
   const label = [
+    typeof result.round === 'number' ? `ランダム条件${result.round}` : '',
     scenario,
     lessonCounts || variant,
     classType ? `授業${classType}` : '',
@@ -153,7 +162,14 @@ function theoryScore(result: JsonRecord): number | undefined {
   return firstNumber(result.bestKnownScore, result.optimalScore)
 }
 
-function renderScoreTable(results: JsonRecord[]): string {
+/** 検証エラー、点数差や判定不能、正常の順に表示し、通常時は全シャードから1組目を選ぶ */
+function priority(result: JsonRecord): number {
+  if (result.status === 'non_optimal' || result.status === 'unknown') return 1
+  if (result.status !== 'optimal' && result.status !== 'preview') return 0
+  return typeof result.scoreDifference === 'number' && result.scoreDifference !== 0 ? 1 : 2
+}
+
+function renderScoreTable(results: JsonRecord[], selected?: JsonRecord[]): string {
   const rows = [...results].sort((left, right) => {
     const scoreDifference = scoreFor(right) - scoreFor(left)
     if (scoreDifference !== 0) return scoreDifference
@@ -170,7 +186,7 @@ function renderScoreTable(results: JsonRecord[]): string {
     '| --- | ---: | --- | --- | ---: | ---: | ---: |',
   ]
 
-  rows.forEach((result, index) => {
+  for (const result of selected ?? rows) {
     const { label, plan } = conditionLabel(result)
     const optimalLineupScore = firstNumber(result.candidateScore)
     const theoryLineupScore = theoryScore(result)
@@ -180,7 +196,7 @@ function renderScoreTable(results: JsonRecord[]): string {
         : undefined
     const cells = [
       statusLabel(result.status, result.kind === 'randomized' && result.nonBlocking === true),
-      String(index + 1),
+      String(rows.indexOf(result) + 1),
       escapeCell(label),
       escapeCell(plan),
       theoryLineupScore ?? '—',
@@ -188,7 +204,7 @@ function renderScoreTable(results: JsonRecord[]): string {
       difference === undefined ? '—' : difference > 0 ? `+${difference}` : String(difference),
     ]
     lines.push(`| ${cells.join(' | ')} |`)
-  })
+  }
 
   return lines.join('\n')
 }
@@ -233,6 +249,7 @@ function renderLineupDetails(results: JsonRecord[], title: string): string {
   if (results.length === 0) return ''
 
   const rows = [...results].sort((left, right) => {
+    if (left.kind === 'randomized' && priority(left) !== priority(right)) return priority(left) - priority(right)
     const conditionDifference = conditionLabel(left).label.localeCompare(conditionLabel(right).label, 'ja')
     if (conditionDifference !== 0) return conditionDifference
     return (
@@ -254,6 +271,7 @@ function renderLineupDetails(results: JsonRecord[], title: string): string {
         '<details>',
         `<summary>${escapeCell(label)} / ${escapeCell(plan)} / ${status}</summary>`,
         '',
+        ...(typeof result.message === 'string' ? [escapeCell(result.message.slice(0, 300)), ''] : []),
         '**最適編成（アプリの結果）**',
         '',
         renderLineupTable(result.appOptimizerLineup, appScore),
@@ -287,7 +305,7 @@ function renderRandomizedProfiles(profiles: JsonRecord[]): string {
   return uniqueProfiles
     .map((profile, index) => {
       const { cardUncaps, ...settings } = profile
-      const heading = uniqueProfiles.length === 1 ? '### 共通設定' : `### 共通設定 ${index + 1}`
+      const heading = `### 共通設定（ランダム条件${profile.round ?? index + 1}）`
       const cardsByUncap = new Map<string, string[]>()
       if (isRecord(cardUncaps)) {
         for (const [name, uncap] of Object.entries(cardUncaps)) {
@@ -337,7 +355,13 @@ function renderRandomizedScheduleSettings(results: JsonRecord[]): string {
   for (const result of results) {
     if (!isRecord(result.randomizedSettings)) continue
     const { scenario, variant, label } = conditionLabel(result)
-    const key = [scenario, JSON.stringify(result.lessonCounts), result.classType, result.hifLessonSplitSub].join(':')
+    const key = [
+      result.randomizedSettingsSeed,
+      scenario,
+      JSON.stringify(result.lessonCounts),
+      result.classType,
+      result.hifLessonSplitSub,
+    ].join(':')
     const currentSettings = result.randomizedSettings
     const settings = {
       scheduleSelections: currentSettings.scheduleSelections,
@@ -403,7 +427,7 @@ function renderTimings(results: JsonRecord[]): string[] {
 }
 
 /** Actions表示とPRコメントで共通の結果を使い、実行情報だけを出し分ける */
-function renderReport(
+export function renderReport(
   reportCount: number,
   results: JsonRecord[],
   randomizedProfiles: JsonRecord[],
@@ -421,6 +445,14 @@ function renderReport(
   }
   const fixedResults = results.filter((result) => result.kind !== 'randomized')
   const randomizedResults = results.filter((result) => result.kind === 'randomized')
+  const randomLimit = 15
+  const shown = [...randomizedResults]
+    .sort(
+      (left, right) =>
+        priority(left) - priority(right) || (firstNumber(left.round) ?? 1) - (firstNumber(right.round) ?? 1),
+    )
+    .slice(0, randomLimit)
+  const shownSeeds = new Set(shown.map((row) => row.randomizedSettingsSeed))
   lines.push(
     '',
     `読み込んだレポート: ${reportCount}件 / 固定4凸: ${fixedResults.length}件 / ランダム検証: ${randomizedResults.length}件`,
@@ -433,6 +465,7 @@ function renderReport(
     '- ランダム検証の不一致・未証明は参考情報です。固定4凸での不一致・未証明や検証処理のエラーは失敗として扱います。',
     '- ' + scoreGuide,
     '- 点数順位と採用回数は固定4凸・ランダム検証で別集計し、採用回数にはレンタル枠も含みます。',
+    `- ランダム検証の詳細はエラー・点数差・判定不能を優先して最大${randomLimit}件を表示します。`,
     '</details>',
   )
 
@@ -479,20 +512,26 @@ function renderReport(
     '<details>',
     `<summary>ランダム検証の結果: ${statusSummary(randomizedResults)}</summary>`,
     '',
-    '固定4凸とは別に順位・採用回数を集計します。共通の点数・初期値・カード凸数と、配分ごとのスケジュール・自動調整値を記録します。',
-    '',
-    renderRandomizedProfiles(randomizedProfiles),
-    '',
-    renderRandomizedScheduleSettings(randomizedResults),
+    '点数順位とカード採用回数はランダム検証の全件で集計しています。',
+    ...(shown.length < randomizedResults.length
+      ? [
+          '',
+          `全${randomizedResults.length}件中${shown.length}件を表示。以降${randomizedResults.length - shown.length}件を省略しました。`,
+        ]
+      : []),
     '',
   )
   if (randomizedResults.length > 0) {
     lines.push(
       '',
-      '### 点数順位（ランダム検証内）',
-      renderScoreTable(randomizedResults),
+      '### 検証結果（エラー優先）',
+      renderScoreTable(randomizedResults, shown),
       '',
-      renderLineupDetails(randomizedResults, 'ランダム検証の編成'),
+      renderLineupDetails(shown, 'ランダム検証の編成'),
+      '',
+      renderRandomizedProfiles(randomizedProfiles.filter((p) => shownSeeds.has(p.settingsSeed))),
+      '',
+      renderRandomizedScheduleSettings(shown),
       '',
       '### カード採用回数（ランダム検証内）',
     )
@@ -504,16 +543,18 @@ function renderReport(
   return `${lines.join('\n')}\n`
 }
 
-const outputRoot = resolve(process.argv[2] ?? 'tmp/cp-sat-summary')
-const localReportRoot = resolve(process.argv[3] ?? 'tmp/optimizer-validation')
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const outputRoot = resolve(process.argv[2] ?? 'tmp/cp-sat-summary')
+  const localReportRoot = resolve(process.argv[3] ?? 'tmp/optimizer-validation')
 
-// 全シャードのケースをメモリ上でまとめてから順位と採用回数を計算し、中間JSONファイルは作らない
-const report = readReportsFromJobOutputs() ?? readReportsFromDirectory(localReportRoot)
+  // 全シャードのケースをメモリ上でまとめてから順位と採用回数を計算し、中間JSONファイルは作らない
+  const report = readReportsFromJobOutputs() ?? readReportsFromDirectory(localReportRoot)
 
-mkdirSync(outputRoot, { recursive: true })
-const summaryPath = join(outputRoot, 'report.md')
-const commentPath = join(outputRoot, 'comment.md')
-// regressionと同じく、Actions表示用とPR投稿用を別ファイルにして後続stepから利用する
-writeFileSync(summaryPath, renderReport(report.reportCount, report.cases, report.randomizedProfiles, false))
-writeFileSync(commentPath, renderReport(report.reportCount, report.cases, report.randomizedProfiles, true))
-console.log(`CP-SAT report: ${relative(process.cwd(), summaryPath)}`)
+  mkdirSync(outputRoot, { recursive: true })
+  const summaryPath = join(outputRoot, 'report.md')
+  const commentPath = join(outputRoot, 'comment.md')
+  // regressionと同じく、Actions表示用とPR投稿用を別ファイルにして後続stepから利用する
+  writeFileSync(summaryPath, renderReport(report.reportCount, report.cases, report.randomizedProfiles, false))
+  writeFileSync(commentPath, renderReport(report.reportCount, report.cases, report.randomizedProfiles, true))
+  console.log(`CP-SAT report: ${relative(process.cwd(), summaryPath)}`)
+}

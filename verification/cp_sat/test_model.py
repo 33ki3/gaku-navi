@@ -1,8 +1,12 @@
 """CP-SAT verifierの最大スコアと編成出力を確認する"""
 
+import json
 import unittest
+from io import StringIO
+from unittest.mock import patch
 
 from model import verify_optimizer
+from verify_optimizer import main
 
 
 def make_card(card_id: str, score: int, *, param_bonus: float = 0) -> dict:
@@ -104,6 +108,18 @@ def make_flexible_lock_payload() -> dict:
 
 class VerifyOptimizerTests(unittest.TestCase):
     """小さな入力でVerifierの判定と最適編成を確認する。"""
+
+    def test_stream_keeps_each_case_independent_after_invalid_json(self) -> None:
+        """不正な入力の前後もケースごとに独立した結果を入力順で返す。"""
+        lines = [json.dumps(make_payload("rental-low", 0)), "{", json.dumps(make_payload("rental-high", 10))]
+        with (
+            patch("sys.argv", ["verify_optimizer.py", "--stream"]),
+            patch("sys.stdin", StringIO("\n".join(lines))),
+            patch("sys.stdout", new_callable=StringIO) as output,
+        ):
+            self.assertEqual(main(), 0)
+        statuses = [json.loads(line)["status"] for line in output.getvalue().splitlines()]
+        self.assertEqual(statuses, ["non_optimal", "invalid_input", "optimal"])
 
     def test_reports_a_higher_lineup_by_name_and_score(self) -> None:
         """候補より高得点のレンタル編成と点数を返す。"""

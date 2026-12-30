@@ -232,16 +232,10 @@ function readSupportCardManifest(value: unknown): SupportCardManifestEntry[] | u
   return entries
 }
 
-/** cards.jsonを読み込み、カード名をアプリ内の安定keyとして内容hashを作る */
+/** アプリの補完規則に依存せず、マスタに記載された項目をカード名ごとに比較する */
 async function loadSupportCardManifest(filename = path.join(projectRoot, 'src/data/json/cards.json')) {
   const cards: unknown = JSON.parse(await readFile(filename, 'utf8'))
-  // 省略形式への移行だけで全カードを更新扱いにしない。旧manifestと同じく個別の凸別値だけを含める
-  const { runnerImport } = await import('vite')
-  const { module } = await runnerImport<{ restoreCardDefinitions: (input: unknown) => unknown }>(
-    path.join(projectRoot, 'src/data/card/cardAsset.ts'),
-    { configFile: false },
-  )
-  return parseSupportCardManifest(module.restoreCardDefinitions(cards))
+  return parseSupportCardManifest(cards)
 }
 
 /** pIdol.jsonを一度読み、カード単位とアイドル単位の基準値へ変換する */
@@ -865,14 +859,15 @@ async function compareCapture(): Promise<void> {
               ? `: ${(change.changedRatio * 100).toFixed(2)}%の差分（${change.changedPixels}画素）`
               : ' 画像サイズ変更'
           const deviceLabel = regressionDeviceLabels[change.device]
-          lines.push(`- ⚠️ ${change.scenarioId} (${deviceLabel})${details}`, '')
+          lines.push(`- ⚠️ ${change.description ?? change.scenarioId} (${deviceLabel})${details}`, '')
         }
       }
       lines.push('## 画面の表示値の変化', '')
       const displayedUiChanges = selectRepresentativeDeviceChanges(report.uiChanges)
       if (displayedUiChanges.length === 0) lines.push('表示値の差分はありません。', '')
       for (const change of displayedUiChanges) {
-        lines.push(`### ${change.scenarioId} · ${change.device}`, '')
+        const label = headScenarios.get(change.scenarioId)?.description ?? change.scenarioId
+        lines.push(`### ${label} · ${regressionDeviceLabels[change.device]}`, '')
         for (const field of change.changes) {
           const before = JSON.stringify(field.before) ?? 'なし'
           const after = JSON.stringify(field.after) ?? 'なし'

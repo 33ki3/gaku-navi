@@ -8,6 +8,7 @@ import { type Locator, type Page, type TestInfo, expect, test } from '@playwrigh
 import type { ScenarioScheduleSelections } from '../../src/types/calculation'
 import type { ScoreSettings } from '../../src/types/card'
 import * as enums from '../../src/types/enums'
+import { additionalAbilityCards, targetCardName } from '../fixtures/abilityCards'
 import { readAppStorageKeys } from '../fixtures/readAppStorageKeys'
 import {
   type TestScoreSettingsOptions,
@@ -24,7 +25,6 @@ interface AddedPIdol {
 }
 
 const regressionOutput = process.env.REGRESSION_OUTPUT
-const targetCardName = 'もうすぐ本番ですね'
 const appStorageKeys = readAppStorageKeys()
 
 /** baseにないカード名を検証対象として受け取り、検索欄への表示を確認する */
@@ -90,15 +90,15 @@ const regressionScreenshotFontStyle = `
 const regressionScreenshotStyle = `${regressionScreenshotFontStyle}
   nav[aria-label="主要メニュー"].fixed { display: none !important; }
 `
-const regressionModalPanelStyle = `
-  [data-testid="modal-backdrop"] {
-    background: #fff !important;
-    opacity: 1 !important;
-    backdrop-filter: none !important;
-  }
+// 全文を展開すると画面の高さを超えるため、背景レイヤーの外にある一覧も撮影中だけ隠す
+const regressionModalStyle = `
+  body:has(> [data-testid="modal-overlay-root"]) > :not([data-testid="modal-overlay-root"]) { visibility: hidden !important; }
 `
-const regressionModalOverlayStyle = `
-  body > :not([data-testid="modal-overlay-root"]) { visibility: hidden !important; }
+const regressionModalPanelStyle = `${regressionModalStyle}
+  html, body { background: #fff !important; }
+  [data-testid="modal-backdrop"] { visibility: hidden !important; }
+`
+const regressionModalOverlayStyle = `${regressionModalStyle}
   [data-testid="modal-overlay-root"] [role="dialog"] { visibility: hidden !important; }
 `
 const regressionMenuPanelStyle = `
@@ -185,6 +185,11 @@ const scenarios: Record<string, ScenarioDefinition> = {
     screenshotScope: 'full-scrollable-content',
     description: 'サポートカード詳細を開く',
     semanticInput: { route: '/', cardName: targetCardName, action: 'open-detail' },
+  },
+  'support-card-abilities': {
+    id: 'support-card-abilities',
+    description: 'アビリティの代表カードで詳細と点数の回数調整を確認する',
+    semanticInput: { route: '/', action: 'compare-ability-details' },
   },
   'modal-overlay-appearance': {
     id: 'modal-overlay-appearance',
@@ -536,8 +541,8 @@ async function openOptimizerApp(page: Page): Promise<void> {
 }
 
 /** 撮影後に元へ戻せるよう、対象内の縦スクロール領域を一時的に全展開する */
-async function expandScrollableScreenshotTarget(target: Locator): Promise<void> {
-  await target.evaluate((root: HTMLElement) => {
+async function expandScrollableScreenshotTarget(target: Locator): Promise<number> {
+  return target.evaluate((root: HTMLElement) => {
     const descendants = Array.from(root.querySelectorAll<HTMLElement>('*')).reverse()
     const elements = [...descendants, root]
 
@@ -568,6 +573,8 @@ async function expandScrollableScreenshotTarget(target: Locator): Promise<void> 
         element.style.setProperty('align-self', 'flex-start', 'important')
       }
     }
+    const panel = root.closest('[data-testid="side-panel-content"]')
+    return panel && getComputedStyle(panel).position === 'fixed' ? Math.ceil(root.getBoundingClientRect().bottom) : 0
   })
 }
 
@@ -618,10 +625,15 @@ async function captureRegressionScreenshot(
   }
   if (screenshotTarget) {
     if (!scenario.captureScrollableContent) return screenshotTarget.screenshot(options)
-    await expandScrollableScreenshotTarget(screenshotTarget)
+    const viewport = page.viewportSize()
+    const panelHeight = await expandScrollableScreenshotTarget(screenshotTarget)
+    // Chromeが縦長の撮影中に画面幅をパネル幅まで縮めると、モバイル判定でピン留めが外れる
+    const expandViewport = viewport && panelHeight > viewport.height
     try {
+      if (expandViewport) await page.setViewportSize({ width: viewport.width, height: panelHeight })
       return await screenshotTarget.screenshot(options)
     } finally {
+      if (expandViewport) await page.setViewportSize(viewport)
       await restoreScrollableScreenshotTarget(screenshotTarget)
     }
   }
@@ -643,6 +655,8 @@ async function compareScreenshot(
   const snapshotPath = testInfo.snapshotPath(`${scenario.id}.png`)
   // 初回追加シナリオには比較元がないため、画像を新規差分として扱わない
   if (!existsSync(snapshotPath)) return undefined
+  // PNG自体が同一なら、展開と画素比較を省いても判定は変わらない
+  if (screenshot.equals(await readFile(snapshotPath))) return { matches: true }
 
   const options = { threshold: 0.1 }
   try {
@@ -671,17 +685,17 @@ async function saveObservation(
   testInfo: TestInfo,
   page: Page,
   details?: Pick<ScenarioObservation, 'ui'>,
-  screenshotTarget?: Locator,
+  screenshotTarget?: Locator | Buffer,
 ): Promise<void> {
   if (!regressionOutput) return
 
   const device = testInfo.project.name
   const screenshotPath = path.join(regressionOutput, 'visual', device, `${scenario.id}.png`)
-  const observationPath = path.join(regressionOutput, 'observations', device, `${scenario.id}.json`)
   await mkdir(path.dirname(screenshotPath), { recursive: true })
-  await mkdir(path.dirname(observationPath), { recursive: true })
   // 添付画像と差分判定が別の画面状態にならないよう、同じ画像バッファを保存して比較する
-  const screenshot = await captureRegressionScreenshot(page, scenario, screenshotTarget)
+  const screenshot = Buffer.isBuffer(screenshotTarget)
+    ? screenshotTarget
+    : await captureRegressionScreenshot(page, scenario, screenshotTarget)
   await writeFile(screenshotPath, screenshot)
   const visualComparison = await compareScreenshot(scenario, testInfo, screenshot)
   const playwrightDiffPath =
@@ -694,12 +708,15 @@ async function saveObservation(
     diffScreenshot = path.relative(regressionOutput, diffOutputPath)
   }
 
-  observations.set(`${device}/${scenario.id}`, {
+  const observation = {
     screenshot: path.relative(regressionOutput, screenshotPath),
     ...(diffScreenshot ? { diffScreenshot } : {}),
     ...(visualComparison ? { visualComparison } : {}),
     ...details,
-  })
+  }
+  // 同じページで連続撮影する詳細は、次のカードへ進む前に個別に書き出す
+  if (scenario.id !== testInfo.title) await writeObservation(scenario, device, 'passed', observation)
+  else observations.set(`${device}/${scenario.id}`, observation)
 }
 
 async function openScoreSettings(page: Page): Promise<{ content: Locator; screenshotTarget: Locator }> {
@@ -801,7 +818,6 @@ test.afterEach(async ({ page }, testInfo) => {
   if (!regressionOutput) return
 
   const device = testInfo.project.name
-  const observationPath = path.join(regressionOutput, 'observations', device, `${scenario.id}.json`)
   const existingObservation = observations.get(`${device}/${scenario.id}`)
   let failureScreenshot: string | undefined
 
@@ -822,8 +838,24 @@ test.afterEach(async ({ page }, testInfo) => {
     }
   }
 
+  await writeObservation(
+    scenario,
+    device,
+    testInfo.status,
+    existingObservation ?? (failureScreenshot ? { screenshot: failureScreenshot } : {}),
+  )
+})
+
+/** 撮影方式に関係なく同じ形式で端末別の結果を保存する */
+async function writeObservation(
+  scenario: ScenarioDefinition,
+  device: string,
+  status: TestInfo['status'],
+  observation: ScenarioObservation,
+): Promise<void> {
+  if (!regressionOutput) return
+  const observationPath = path.join(regressionOutput, 'observations', device, `${scenario.id}.json`)
   await mkdir(path.dirname(observationPath), { recursive: true })
-  // skippedをfailedへまとめず、Playwrightの実行状態をそのまま比較へ渡す
   await writeFile(
     observationPath,
     JSON.stringify(
@@ -833,15 +865,14 @@ test.afterEach(async ({ page }, testInfo) => {
         semanticInput: semanticInputForScenario(scenario),
         scenarioHash: scenarioHash(scenario),
         device,
-        status: testInfo.status === 'passed' ? 'passed' : testInfo.status === 'skipped' ? 'skipped' : 'failed',
-        ...(existingObservation ?? {}),
-        ...(failureScreenshot ? { screenshot: failureScreenshot } : {}),
+        status: status === 'passed' ? 'passed' : status === 'skipped' ? 'skipped' : 'failed',
+        ...observation,
       },
       null,
       2,
     ),
   )
-})
+}
 
 // 一覧・検索・カード詳細の基本動作
 /** 保存データが空の初期状態で検索欄とサポート一覧が表示されることを確認する */
@@ -872,6 +903,8 @@ test('support-card-search-basic', async ({ page }, testInfo) => {
     .getByTestId('support-card')
     .filter({ has: page.getByRole('heading', { name: targetCardName, exact: true }) })
   await expect(card).toHaveCount(1)
+  // WebKitで入力中の文字列が末尾へスクロールする前後を撮り分けないようにする
+  await searchbox.blur()
   await saveObservation(scenarios['support-card-search-basic'], testInfo, page)
   await page.getByRole('button', { name: '検索をクリア', exact: true }).click()
   await expect(page.getByTestId('support-card')).not.toHaveCount(1)
@@ -912,9 +945,116 @@ test('support-card-score-detail', async ({ page }, testInfo) => {
   const dialog = page.getByRole('dialog', { name: `${targetCardName}の点数内訳を表示` })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText('合計', { exact: true })).toBeVisible()
-  await saveObservation(scenarios['support-card-score-detail'], testInfo, page, undefined, dialog)
+  await saveObservation(
+    scenarios['support-card-score-detail'],
+    testInfo,
+    page,
+    { ui: await countInputs(dialog) },
+    dialog,
+  )
   await dialog.getByRole('button', { name: '閉じる', exact: true }).click()
   await expect(dialog).toBeHidden()
+})
+
+/** 画像だけでは読めない入力欄の上限も、項目名ごとに数値で比較する */
+function countInputs(dialog: Locator) {
+  return dialog
+    .locator('input[type=number]')
+    .evaluateAll((inputs: HTMLInputElement[]) =>
+      Object.fromEntries(
+        inputs.map((input) => [
+          input.getAttribute('aria-label'),
+          { 回数: input.valueAsNumber, 上限: input.max === '' ? null : Number(input.max) },
+        ]),
+      ),
+    )
+}
+
+/** 内訳を入力しても合計が増えず、Pアイテムを減らして戻すと元の指定が復元されることを確認する */
+async function adjustAbilityCounts(dialog: Locator, cardName: string) {
+  const count = (name: string) => dialog.getByRole('spinbutton', { name, exact: true })
+  if (cardName === 'さみだれ') {
+    await count('メンタルスキル強化').fill('1')
+    await expect(count('スキルカード強化')).toHaveValue('1')
+  }
+  if (cardName === 'いたずらチャンス♪') {
+    const item = count('好き放題アレンジ♪')
+    await item.fill('2')
+    await count('メンタルスキル獲得').fill('2')
+    for (const value of ['1', '2']) {
+      await item.fill(value)
+      await expect(count('メンタルスキル獲得')).toHaveValue(value)
+      await expect(count('スキルカード削除')).toHaveValue(value)
+      await expect(count('アクティブスキル削除')).toHaveAttribute('max', value)
+    }
+  }
+  await dialog.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  return countInputs(dialog)
+}
+
+/** PCの同一ページを使い、モーダルごとに実際の表示領域をPNGで比較する */
+test('support-card-abilities', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'スマホの詳細画面は共通の代表カードで確認する')
+  test.setTimeout(90_000)
+  await openApp(page)
+  await page.addStyleTag({
+    content: `${regressionScreenshotStyle} ${regressionModalPanelStyle}
+    [data-testid="modal-overlay-root"] { position: absolute !important; align-items: flex-start !important; justify-content: flex-start !important; padding: 0 !important; }
+    [role="dialog"] .overflow-y-auto { overflow: visible !important; min-width: 0 !important; }
+  `,
+  })
+  const client = regressionOutput ? await page.context().newCDPSession(page) : undefined
+  const search = page.getByRole('searchbox', { name: 'サポート名 / Pアイテム / スキルカード' })
+  for (const cardName of additionalAbilityCards) {
+    await test.step(cardName, async () => {
+      await search.fill(cardName)
+      const title = page.getByRole('heading', { name: cardName, exact: true })
+      const card = page.getByTestId('support-card').filter({ has: title })
+      const key = createHash('sha256').update(cardName).digest('hex').slice(0, 12)
+      for (const score of [false, true]) {
+        const target = score ? card.getByTestId('support-card-score') : title
+        await target.dispatchEvent('click')
+        const dialog = page.getByRole('dialog', {
+          name: cardName + (score ? 'の点数内訳を表示' : 'の詳細を表示'),
+          exact: true,
+        })
+        await expect(dialog).toContainText(score ? '合計' : 'サポートアビリティ')
+        const adjusted = score && (cardName === 'さみだれ' || cardName === 'いたずらチャンス♪')
+        const ui = score
+          ? {
+              初期値: await countInputs(dialog),
+              ...(adjusted ? { 調整後: await adjustAbilityCounts(dialog, cardName) } : {}),
+            }
+          : undefined
+        if (client) {
+          // 左右2列の比率を保ったまま縦方向だけを展開し、Chromeの高速PNGエンコードを使う
+          const clip = await dialog.evaluate((element: HTMLElement) => {
+            element.style.minHeight = `${element.clientHeight}px`
+            element.style.height = 'max-content'
+            element.style.overflow = 'visible'
+            element.scrollTop = 0
+            const box = element.getBoundingClientRect()
+            return { x: box.x, y: box.y, width: box.width, height: Math.ceil(box.height), scale: 1 }
+          })
+          const { data } = await client.send('Page.captureScreenshot', {
+            format: 'png',
+            clip,
+            captureBeyondViewport: true,
+            optimizeForSpeed: true,
+          })
+          const scenario = {
+            id: `support-card-${score ? 'score' : 'detail'}-${key}`,
+            description: `${cardName}の${score ? '点数詳細' : 'サポカ詳細'}${adjusted ? '（回数調整後）' : ''}`,
+            semanticInput: { cardName, score, adjusted },
+          }
+          await saveObservation(scenario, testInfo, page, { ui }, Buffer.from(data, 'base64'))
+        }
+        await dialog.getByRole('button', { name: '閉じる', exact: true }).dispatchEvent('click')
+      }
+    })
+  }
 })
 
 /** 凸数の変更が保存値へ反映され、カード詳細を開けることを確認する */

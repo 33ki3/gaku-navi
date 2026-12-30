@@ -2,6 +2,7 @@
 import { type Page, expect, test } from '@playwright/test'
 import { isRecord } from '../../src/utils/valueValidation'
 import type { WebMcpToolDefinition } from '../../src/webmcp/types'
+import { confirmImportCard, createCardImportSample, importCardName } from '../fixtures/cardImport'
 import { readAppStorageKeys } from '../fixtures/readAppStorageKeys'
 
 declare global {
@@ -11,50 +12,7 @@ declare global {
 }
 
 const keys = readAppStorageKeys()
-const name = '我々に不可能はないッ！'
-const initial = { [name]: -1, 選択外: 3 }
-
-/** 無地の画像、枠のみ、凸数だけを読める未知の絵柄を、共通の座標で用意する */
-async function sample(page: Page, kind: 'frame' | 'empty' | 'marks' = 'frame') {
-  const url = await page.evaluate((kind) => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 350
-    canvas.height = 210
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('Canvas unavailable')
-    ctx.fillStyle = '#fff'
-    ctx.fillRect(0, 0, 350, 210)
-    if (kind !== 'empty') {
-      ctx.fillStyle = '#202733'
-      ctx.fillRect(14, 15, 320, 180)
-      ctx.fillStyle = '#eee'
-      ctx.fillRect(17, 18, 314, 174)
-    }
-    if (kind === 'marks') {
-      // 暗い凸マーク、左下のLv、属性と虹帯を付ける。絵柄は実カードと異なる斜めのグラデーション
-      const gradient = ctx.createLinearGradient(17, 18, 331, 192)
-      gradient.addColorStop(0, '#bb3344')
-      gradient.addColorStop(1, '#17398a')
-      ctx.fillStyle = gradient
-      ctx.fillRect(17, 18, 314, 174)
-      const fill = (x: number, y: number, w: number, h: number, color: string) => {
-        ctx.fillStyle = color
-        ctx.fillRect(x + 14, y + 15, w, h)
-      }
-      fill(50, 164, 245, 11, '#5cd4f9')
-      fill(267, 117, 44, 41, '#479fe4')
-      fill(3, 98, 43, 62, '#404040')
-      fill(9, 100, 15, 16, '#f4f4f4')
-      fill(44, 123, 193, 39, '#525252')
-    }
-    return canvas.toDataURL()
-  }, kind)
-  return {
-    name: kind === 'empty' ? 'blank.png' : 'unknown.png',
-    mimeType: 'image/png',
-    buffer: Buffer.from(url.split(',')[1], 'base64'),
-  }
-}
+const initial = { [importCardName]: -1, 選択外: 3 }
 
 async function readUncaps(page: Page) {
   return page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{}'), keys.uncaps)
@@ -63,16 +21,12 @@ async function readUncaps(page: Page) {
 async function registerUnknown(page: Page) {
   await page.getByRole('button', { name: 'スクショから凸数を入力' }).click()
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
-  await viewer.locator('input[type=file]').setInputFiles([await sample(page), await sample(page, 'empty')])
+  await viewer
+    .locator('input[type=file]')
+    .setInputFiles([await createCardImportSample(page), await createCardImportSample(page, 'empty')])
   await expect(viewer.getByRole('tab', { name: '要確認 1' })).toBeVisible()
   await expect(viewer.getByRole('button', { name: '0枚の変更を確認' })).toBeDisabled()
-  await viewer.getByRole('button', { name: '確認する', exact: true }).click()
-  const picker = viewer.getByRole('combobox', { name: 'カード名' })
-  await picker.fill('不可能')
-  await viewer.getByRole('option', { name, exact: true }).click()
-  await expect(picker).toHaveValue(name)
-  await viewer.getByRole('button', { name: '0凸', exact: true }).click()
-  await viewer.getByRole('button', { name: 'この内容にする' }).click()
+  await confirmImportCard(viewer)
   return viewer
 }
 
@@ -114,7 +68,7 @@ test('未知の枠から手動で登録し、既存JSONを保存、確認、取�
   expect(await readUncaps(page)).toEqual(initial)
   await viewer.getByRole('button', { name: '1枚を反映' }).click()
   await expect(viewer.getByRole('status')).toHaveText('1枚の凸数を変更しました')
-  expect(await readUncaps(page)).toEqual({ ...initial, [name]: 0 })
+  expect(await readUncaps(page)).toEqual({ ...initial, [importCardName]: 0 })
   await viewer.getByRole('button', { name: '今回の変更を取り消す' }).click()
   await expect(viewer.getByRole('status')).toHaveText('変更を取り消しました')
   expect(await readUncaps(page)).toEqual(initial)
@@ -125,7 +79,9 @@ test('未知の枠から手動で登録し、既存JSONを保存、確認、取�
 test('要確認の候補をチェックだけで採用し、凸数が読めない枠は確認する操作を残す', async ({ page }) => {
   await page.getByRole('button', { name: 'スクショから凸数を入力' }).click()
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
-  await viewer.locator('input[type=file]').setInputFiles([await sample(page, 'marks'), await sample(page)])
+  await viewer
+    .locator('input[type=file]')
+    .setInputFiles([await createCardImportSample(page, 'marks'), await createCardImportSample(page)])
   await expect(viewer.getByRole('tab', { name: '要確認 2' })).toBeVisible()
   const accept = viewer.getByRole('checkbox', { name: /を0凸として確認$/ })
   await expect(accept).not.toBeChecked()
@@ -144,11 +100,11 @@ test('一括入力の途中で画像が壊れていても次の画像を読み�
   await page.getByRole('button', { name: 'スクショから凸数を入力' }).click()
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
   const input = viewer.locator('input[type=file]')
-  const blank = await sample(page, 'empty')
+  const blank = await createCardImportSample(page, 'empty')
   await input.setInputFiles([
     blank,
     { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('broken') },
-    await sample(page),
+    await createCardImportSample(page),
   ])
   const imageError = viewer.getByRole('alert').filter({ hasText: '読み取れない画像' })
   await expect(imageError).toBeVisible()
@@ -169,7 +125,7 @@ test('一覧以外の画像を取り消し、未検出を手入力しても確�
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
   await expect(page.getByRole('dialog')).toHaveCount(0)
   const input = viewer.locator('input[type=file]')
-  const image = await sample(page, 'empty')
+  const image = await createCardImportSample(page, 'empty')
   await input.setInputFiles([image, image])
   await expect(viewer.getByRole('alert')).toContainText('1、2枚目はサポートカード一覧ではない可能性')
   await viewer.getByRole('button', { name: '1枚目の画像を取り消す' }).click()
@@ -177,11 +133,11 @@ test('一覧以外の画像を取り消し、未検出を手入力しても確�
   await viewer.getByRole('button', { name: '1枚目の画像を取り消す' }).click()
   await expect(viewer.getByRole('tablist')).toHaveCount(0)
   await expect(viewer.getByRole('alert')).toHaveCount(0)
-  await input.setInputFiles([await sample(page)])
+  await input.setInputFiles([await createCardImportSample(page)])
   await viewer.getByRole('tab', { name: '要確認 1' }).press('ArrowRight')
   await expect(viewer.getByRole('tab', { name: /^未検出 / })).toHaveAttribute('aria-selected', 'true')
-  await viewer.getByRole('searchbox').fill(name)
-  const card = viewer.getByRole('listitem', { name, exact: true })
+  await viewer.getByRole('searchbox').fill(importCardName)
+  const card = viewer.getByRole('listitem', { name: importCardName, exact: true })
   await expect(card).toContainText('未所持')
   await card.getByRole('button', { name: '入力' }).click()
   await card.getByRole('button', { name: '3凸', exact: true }).click()
@@ -210,7 +166,7 @@ test('サポカ一覧とカードの修正で同じ読みを探し、入力し�
   await page.getByRole('button', { name: 'スクショから凸数を入力' }).click()
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
   await expect(page.getByRole('banner').getByText('サポート一覧へ戻る')).toBeVisible()
-  await viewer.locator('input[type=file]').setInputFiles([await sample(page, 'marks')])
+  await viewer.locator('input[type=file]').setInputFiles([await createCardImportSample(page, 'marks')])
   await viewer.getByRole('button', { name: '確認する', exact: true }).click()
   await expect(viewer.getByRole('checkbox', { name: /を0凸として確認/ })).not.toBeChecked()
   const zero = viewer.getByRole('button', { name: '0凸', exact: true })
@@ -263,7 +219,7 @@ test('未検出をまとめて未所持にする操作だけを外せる。保�
   await expect(viewer.getByText(/このうち未検出の.+枚を未所持にします/)).toBeVisible()
   await expect(viewer.getByRole('list', { name: '選択したスクショ' }).locator('img')).toHaveCount(2)
   await expect(viewer.getByRole('button', { name: /枚目の画像を取り消す$/ })).toHaveCount(0)
-  await expect(viewer.getByRole('listitem').filter({ hasText: name }).locator('img')).toHaveCount(1)
+  await expect(viewer.getByRole('listitem').filter({ hasText: importCardName }).locator('img')).toHaveCount(1)
   await expect(viewer.getByText('いたずらチャンス♪')).toHaveCount(0)
   await expect(viewer.getByRole('checkbox')).toHaveCount(0)
   await viewer.getByRole('button', { name: '戻る', exact: true }).click()
@@ -275,7 +231,7 @@ test('未検出をまとめて未所持にする操作だけを外せる。保�
   await viewer.getByRole('button', { name: /枚を反映$/ }).click()
   await expect(viewer.getByRole('status')).toContainText('凸数を変更しました')
   const saved = await readUncaps(page)
-  expect(saved).toMatchObject({ [name]: 0, 楽しく悩もう: -1, 選択外: 3 })
+  expect(saved).toMatchObject({ [importCardName]: 0, 楽しく悩もう: -1, 選択外: 3 })
   expect(saved).not.toHaveProperty('いたずらチャンス♪')
   expect(saved).not.toHaveProperty('念入りにストレッチ')
   await viewer.getByRole('button', { name: '今回の変更を取り消す' }).click()
@@ -294,7 +250,7 @@ test('凸数を初めて設定する時も、未編集の状態をJSONに残せ�
   expect(await backup(page)).toEqual({})
   expect(await page.evaluate((key) => localStorage.getItem(key), keys.uncaps)).toBeNull()
   await viewer.getByRole('button', { name: '1枚を反映' }).click()
-  expect(await readUncaps(page)).toEqual({ [name]: 0 })
+  expect(await readUncaps(page)).toEqual({ [importCardName]: 0 })
   await viewer.getByRole('button', { name: '今回の変更を取り消す' }).click()
   expect(await readUncaps(page)).toEqual({})
 })
@@ -333,7 +289,7 @@ test('WebMCPは画像を取得せず、候補の修正だけを画面に反映�
   expect(await control('open_card_import')).toMatchObject({ applied: true, changed: true })
   const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
   await expect(viewer.getByRole('button', { name: 'スクショを選ぶ' })).toBeVisible()
-  await viewer.locator('input[type=file]').setInputFiles(await sample(page))
+  await viewer.locator('input[type=file]').setInputFiles(await createCardImportSample(page))
   await expect(viewer.getByRole('tab', { name: '要確認 1' })).toBeVisible()
   expect(await control('open_card_import')).toMatchObject({ changed: false })
   const summary = await call('get_current_app_state', {})
@@ -345,12 +301,12 @@ test('WebMCPは画像を取得せず、候補の修正だけを画面に反映�
     /unknown\.png|blob:|data:image|region|thumbnail/,
   )
   const rowId = await firstId('uncertain')
-  expect(await control('edit_card_import', { rowId, cardName: name, uncap: 0 })).toMatchObject({
+  expect(await control('edit_card_import', { rowId, cardName: importCardName, uncap: 0 })).toMatchObject({
     changed: true,
     saved: false,
   })
   await expect(viewer.getByText('未所持 → 0凸')).toBeVisible()
-  expect(await control('edit_card_import', { rowId, cardName: name, uncap: 3 })).toMatchObject({
+  expect(await control('edit_card_import', { rowId, cardName: importCardName, uncap: 3 })).toMatchObject({
     error: { code: 'stale' },
   })
   expect(await control('edit_card_import', { rowId: await firstId('changed'), uncap: 2 })).toMatchObject({
@@ -365,7 +321,7 @@ test('WebMCPは画像を取得せず、候補の修正だけを画面に反映�
   expect(await control('edit_card_import', { rowId: target, uncap: 1 })).toMatchObject({ error: { code: 'stale' } })
   expect(await readUncaps(page)).toEqual(initial)
   await viewer.getByRole('button', { name: '1枚を反映' }).click()
-  expect(await readUncaps(page)).toEqual({ ...initial, [name]: 2 })
+  expect(await readUncaps(page)).toEqual({ ...initial, [importCardName]: 2 })
   await page.getByRole('button', { name: 'サポート一覧へ戻る' }).click()
   await expect(viewer).toHaveCount(0)
   expect(await results('changed')).toMatchObject({ sections: { card_import: null } })

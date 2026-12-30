@@ -9,6 +9,7 @@ import type { ScenarioScheduleSelections } from '../../src/types/calculation'
 import type { ScoreSettings } from '../../src/types/card'
 import * as enums from '../../src/types/enums'
 import { additionalAbilityCards, targetCardName } from '../fixtures/abilityCards'
+import { confirmImportCard, createCardImportSample, importCardName } from '../fixtures/cardImport'
 import { readAppStorageKeys } from '../fixtures/readAppStorageKeys'
 import {
   type TestScoreSettingsOptions,
@@ -209,6 +210,31 @@ const scenarios: Record<string, ScenarioDefinition> = {
     id: 'support-card-uncap-edit',
     description: '一覧で凸数編集を有効にして代表カードの凸数を変更する',
     semanticInput: { route: '/', cardName: targetCardName, action: 'set-uncap', uncap: enums.UncapType.Four },
+  },
+  'card-import-choose': {
+    id: 'card-import-choose',
+    description: 'スクショから凸数を入力する画像選択画面を開く',
+    semanticInput: { page: enums.AppPage.CardImport, phase: enums.CardImportPhase.Choose },
+  },
+  'card-import-review': {
+    id: 'card-import-review',
+    description: '読み取り結果で修正したカードの凸数を確認する',
+    semanticInput: {
+      page: enums.AppPage.CardImport,
+      phase: enums.CardImportPhase.Review,
+      cardName: importCardName,
+      uncap: enums.UncapType.Zero,
+    },
+  },
+  'card-import-confirm': {
+    id: 'card-import-confirm',
+    description: '所持データに反映する前に画像と変更内容を確認する',
+    semanticInput: {
+      page: enums.AppPage.CardImport,
+      phase: enums.CardImportPhase.Confirm,
+      cardName: importCardName,
+      uncap: enums.UncapType.Zero,
+    },
   },
   'filter-sort-actions': {
     id: 'filter-sort-actions',
@@ -1085,6 +1111,35 @@ test('support-card-uncap-edit', async ({ page }, testInfo) => {
   const dialog = page.getByRole('dialog', { name: `${targetCardName}の詳細を表示` })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: '閉じる', exact: true }).click()
+})
+
+/** 1回の読み取りで画像選択・読み取り結果・変更確認を個別に比較する */
+test('card-import-confirm', async ({ page }, testInfo) => {
+  await openApp(page)
+  await page.getByRole('button', { name: '凸数設定', exact: true }).first().click()
+  await page.getByRole('button', { name: 'スクショから凸数を入力' }).click()
+  const viewer = page.getByRole('main', { name: 'スクショから凸数を入力' })
+  await expect(viewer.getByRole('button', { name: 'スクショを選ぶ' })).toBeVisible()
+  await saveObservation(scenarios['card-import-choose'], testInfo, page)
+
+  await viewer.locator('input[type=file]').setInputFiles(await createCardImportSample(page, 'marks'))
+  await expect(viewer.getByRole('tab', { name: '要確認 1' })).toBeVisible()
+  await confirmImportCard(viewer)
+  await expect(viewer.getByText('4凸 → 0凸')).toBeVisible()
+  // カード追加だけで画面差分にならないよう、未検出の件数はマスタと照合し、数字だけ撮影から外す
+  const cards: unknown = JSON.parse(await readFile('src/data/json/cards.json', 'utf8'))
+  if (!Array.isArray(cards)) throw new Error('カード一覧を取得できませんでした')
+  const missing = viewer.getByRole('tab', { name: `未検出 ${cards.length - 1}`, exact: true })
+  await expect(missing).toBeVisible()
+  await missing.locator('span').evaluate((count) => {
+    count.style.visibility = 'hidden'
+  })
+  await saveObservation(scenarios['card-import-review'], testInfo, page)
+
+  await viewer.getByRole('button', { name: '1枚の変更を確認' }).click()
+  await expect(viewer.getByRole('button', { name: '1枚を反映' })).toBeVisible()
+  await expect(viewer.getByText(importCardName, { exact: true })).toBeVisible()
+  await saveObservation(scenarios['card-import-confirm'], testInfo, page)
 })
 
 /** ソートと複数種のフィルターを切り替え、条件を一括解除できることを確認する */

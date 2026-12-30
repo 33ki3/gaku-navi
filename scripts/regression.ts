@@ -524,8 +524,9 @@ async function capture() {
   console.log(`[regression] E2E TypeScript check: ${((performance.now() - typecheckStartedAt) / 1000).toFixed(1)}s`)
   const playwrightStarted = typecheck.status === 0
   const playwrightStartedAt = performance.now()
+  // 画面比較と、撮影しない操作テストをPlaywrightの設定に従ってまとめて実行する
   const testRun = playwrightStarted
-    ? spawnSync(process.execPath, [cliPath, 'test', 'tests/e2e/scenarios.spec.ts'], {
+    ? spawnSync(process.execPath, [cliPath, 'test'], {
         cwd: projectRoot,
         env: {
           ...process.env,

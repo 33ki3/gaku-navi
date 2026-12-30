@@ -1,11 +1,64 @@
 /** サポートカードのマスタを読み込み、各画面で使う一覧を初期化する */
-import type { SupportCard } from '../../types/card'
+import type { Ability, SupportCard, SupportCardDefinition, SupportEvent } from '../../types/card'
+import { CardType, EventEffectType } from '../../types/enums'
+import { deriveAbilityConfig } from '../../utils/abilityDeriver'
 import { resolveAbilityValues } from '../../utils/abilityValueResolver'
-import { restoreCardDefinitions } from './cardAsset'
+import { ABILITY_WITHOUT_PARAMETER_TYPE, MASTER_ABILITY_FLAGS } from './abilityConfig'
+import { ABILITY_MAX_COUNT } from './abilitySlot'
+import {
+  SUPPORT_EVENT_RELEASES_BY_RARITY,
+  deriveIsEventSource,
+  deriveSupportEventEffectType,
+  getSupportEventParamValue,
+} from './supportEventMetadata'
 
 /** 開発時も本番もカードごとの配列を受け取り、凸別値を含む計算用データにする */
 export function inflateCards(rawCards: unknown): SupportCard[] {
-  return restoreCardDefinitions(rawCards, resolveAbilityValues)
+  if (!Array.isArray(rawCards)) throw new Error('Card data must be an array')
+  return rawCards.map(restoreCard)
+}
+
+/** カードの入手元と枠順から、アビリティとサポートイベントの省略項目を補う */
+function restoreCard(card: SupportCardDefinition): SupportCard {
+  const { rarity, type, name, p_item = null, skill_card = null } = card
+  const parameterType = card.parameter_type ?? (type === CardType.Assist ? undefined : type)
+  if (parameterType === undefined) throw new Error('Missing parameter_type on ' + name)
+
+  // 配布SSRの段階表を選ぶ前に入手元を解決する。個別に指定されたfalseも尊重する
+  const source =
+    card.is_event_source === undefined && deriveIsEventSource(rarity, card.source)
+      ? { ...card, is_event_source: true }
+      : card
+  const abilities = card.abilities.map((ability, index): Ability => {
+    const key = ability.name_key
+    const target = ability.parameter_type ?? (ABILITY_WITHOUT_PARAMETER_TYPE.has(key) ? undefined : parameterType)
+    const max = ability.max_count ?? ABILITY_MAX_COUNT[key]
+    const resolved: Ability = {
+      ...deriveAbilityConfig(key, target),
+      ...MASTER_ABILITY_FLAGS[key],
+      ...ability,
+      values: resolveAbilityValues(source, ability, index),
+    }
+    if (target !== undefined) resolved.parameter_type = target
+    if (max !== undefined) resolved.max_count = max
+    return resolved
+  })
+
+  // 獲得物から効果を一意に決められない枠は、マスタの明示指定を必須にする
+  const events = card.events.map((event, index): SupportEvent => {
+    const release = event.release ?? SUPPORT_EVENT_RELEASES_BY_RARITY[rarity][index]
+    const effect =
+      event.effect_type ?? deriveSupportEventEffectType(rarity, index, p_item !== null, skill_card !== null)
+    if (!release || !effect) throw new Error('Missing event data on ' + name + ' at ' + index)
+    const result: SupportEvent = { ...event, release, effect_type: effect, title: event.title ?? '' }
+    if (effect === EventEffectType.ParamBoost) {
+      if (type !== CardType.Assist) result.param_type ??= parameterType
+      const amount = getSupportEventParamValue(rarity, index)
+      if (amount !== undefined) result.param_value ??= amount
+    }
+    return result
+  })
+  return { ...source, parameter_type: parameterType, abilities, events, p_item, skill_card }
 }
 
 /**

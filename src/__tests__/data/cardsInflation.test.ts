@@ -1,6 +1,5 @@
-/** 省略形のカードマスタ、回帰比較、保存済みのサポート追加の境界を確認する */
+/** 省略形のカードマスタと保存済みのサポート追加の復元を確認する */
 import { describe, expect, it } from 'vitest'
-import { restoreCardDefinitions } from '../../data/card/cardAsset'
 import { AllCards, inflateCards } from '../../data/card/cards'
 import rawCards from '../../data/json/cards.json'
 import * as enums from '../../types/enums'
@@ -19,15 +18,6 @@ describe('カードマスタの復元', () => {
 
   it('画面用の全項目を持つ従来のカード配列もそのまま復元できる', () => {
     expect(inflateCards(AllCards)).toStrictEqual(AllCards)
-  })
-
-  it('回帰比較では省略と明示を同一視し、個別に設定された凸別値は区別する', () => {
-    const restored = restoreCardDefinitions(rawCards)
-    expect(restoreCardDefinitions(restored)).toStrictEqual(restored)
-    expect(restored[0].abilities[0].values).toStrictEqual({})
-    const changed = { ...restored[0].abilities[0], values: { '4': '99' } }
-    const [actual] = restoreCardDefinitions([{ ...rawCards[0], abilities: [changed] }])
-    expect(actual.abilities[0].values).toStrictEqual({ '4': '99' })
   })
 
   it('同じアビリティを持つ場合も凸別値・対象パラメータ・イベントをカードごとに決める', () => {

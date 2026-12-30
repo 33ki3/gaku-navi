@@ -58,6 +58,41 @@ afterEach(() => {
 })
 
 describe('スクショからの凸数登録', () => {
+  it('貼り付けた画像だけを順に読み取り、続けて追加しても確認前に保存しない', async () => {
+    const other = new File(['other'], 'other.jpg', { type: 'image/jpeg' })
+    const text = new File(['text'], 'note.txt', { type: 'text/plain' })
+    read.mockResolvedValueOnce([result(1), result(1)]).mockResolvedValueOnce([result(1)])
+    const onSave = vi.fn()
+    const view = render(<CardImportPage current={current} onSave={onSave} onBack={vi.fn()} />)
+    const paste = (...files: File[]) => fireEvent.paste(document.body, { clipboardData: { files } })
+
+    expect(paste()).toBe(true)
+    expect(paste(text)).toBe(true)
+    expect(read).not.toHaveBeenCalled()
+    expect(paste(file, text, other)).toBe(false)
+    await screen.findByText('未所持 → 1凸')
+    expect(read.mock.calls[0][0]).toEqual([file, other])
+    expect(paste(file)).toBe(false)
+    await screen.findByRole('button', { name: '3枚目の画像を取り消す' })
+    fireEvent.click(button('1枚の変更を確認'))
+    expect(paste(file)).toBe(true)
+    expect(onSave).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(initial)
+    view.unmount()
+    expect(paste(file)).toBe(true)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('未検出の検索欄への貼り付けを画像追加として扱わない', async () => {
+    read.mockResolvedValueOnce([result(1)])
+    render(<CardImportPage current={current} onSave={vi.fn()} onBack={vi.fn()} />)
+    select(file)
+    fireEvent.click(await screen.findByRole('tab', { name: /^未検出 / }))
+    const search = screen.getByRole('searchbox')
+    expect(fireEvent.paste(search, { clipboardData: { files: [file] } })).toBe(true)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
   it('重複した異なる凸数を要確認にまとめ、手動確定・選択・最終確認の後だけ書き込む', async () => {
     read.mockResolvedValueOnce([result(0), result(2)])
     const onSave = vi.fn(() => true)
@@ -463,6 +498,7 @@ describe('スクショからの凸数登録', () => {
     await screen.findByRole('checkbox')
     select(file, file)
     await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('value')).toBe('1'))
+    expect(fireEvent.paste(document.body, { clipboardData: { files: [file] } })).toBe(true)
     fireEvent.click(button('キャンセル'))
     expect(close).toHaveBeenCalledOnce()
     await act(async () => finish([result(2), result(0)]))

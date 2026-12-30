@@ -78,7 +78,7 @@ export const EventFilterAcquireList = filterEntries.filter((e) => e.category ===
 /** 操作系フィルター一覧 */
 export const EventFilterModifyList = filterEntries.filter((e) => e.category === EventFilterCategoryType.Modify)
 /** 獲得系イベントかを判定するための一覧 */
-export const EventCategoryAcquire = new Set<string>(EventFilterAcquireList.map((e) => e.value))
+export const EventCategoryAcquire = new Set(EventFilterAcquireList.map((e) => e.value))
 
 const summaryEntries: { id: EventEffectType; label: TranslationKey }[] = [
   { id: EventEffectType.SkillCard, label: 'card.summary.skill_card' },

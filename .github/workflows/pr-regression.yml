@@ -59,6 +59,14 @@ jobs:
             base/node_modules
             head/node_modules
           key: regression-node-modules-${{ runner.os }}-node-22-${{ hashFiles('base/package-lock.json', 'head/package-lock.json') }}
+      # 比較元にRustのcrateがない場合だけ、base側のビルドを省略する
+      - uses: ./head/.github/actions/wasm-setup
+        if: hashFiles('base/rust/unit-optimizer-wasm/Cargo.toml') != ''
+        with:
+          directory: base
+      - uses: ./head/.github/actions/wasm-setup
+        with:
+          directory: head
 
   calculations:
     name: Calculation regression
@@ -96,6 +104,13 @@ jobs:
             base/node_modules
             head/node_modules
           key: regression-node-modules-${{ runner.os }}-node-22-${{ hashFiles('base/package-lock.json', 'head/package-lock.json') }}
+      - uses: ./head/.github/actions/wasm-setup
+        if: hashFiles('base/rust/unit-optimizer-wasm/Cargo.toml') != ''
+        with:
+          directory: base
+      - uses: ./head/.github/actions/wasm-setup
+        with:
+          directory: head
       - name: Verify regression dependencies
         id: dependencies
         env:
@@ -206,6 +221,13 @@ jobs:
             base/node_modules
             head/node_modules
           key: regression-node-modules-${{ runner.os }}-node-22-${{ hashFiles('base/package-lock.json', 'head/package-lock.json') }}
+      - uses: ./head/.github/actions/wasm-setup
+        if: hashFiles('base/rust/unit-optimizer-wasm/Cargo.toml') != ''
+        with:
+          directory: base
+      - uses: ./head/.github/actions/wasm-setup
+        with:
+          directory: head
       - name: Verify regression dependencies
         id: dependencies
         env:

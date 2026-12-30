@@ -1,8 +1,12 @@
 /**
  * 同じ計算条件で複数の条件を比較し、古い結果や中断を扱えることを検証する
  */
-import { describe, expect, it } from 'vitest'
-import { createCalculationDigest, createCalculationQuery } from '../../application/query/calculationQuery'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  createCalculationDigest,
+  createCalculationQuery,
+  createComparisonOptions,
+} from '../../application/query/calculationQuery'
 import * as constant from '../../constant'
 import * as data from '../../data'
 import { ApplicationOperationStatus, DomainIssueCode } from '../../types/application'
@@ -32,6 +36,59 @@ function createSnapshot() {
 }
 
 describe('CalculationQuery', () => {
+  it('画面の入力が変わったときだけ現在の条件を再取得し、同じ内容の再読込は許可する', () => {
+    const initial = createSnapshot()
+    let current = initial
+    const read = vi.fn(() => createCalculationSnapshot(current))
+    const query = createCalculationQuery(
+      initial,
+      createComparisonOptions(initial, read, () => current),
+    )
+    expect(query.getState().stale).toBe(false)
+    expect(read).not.toHaveBeenCalled()
+    current = createCalculationSnapshot(initial)
+    expect(query.getState().stale).toBe(false)
+    current = { ...current, cardUncaps: { [current.allCards[0].name]: enums.UncapType.NotOwned } }
+    expect(query.getState().stale).toBe(true)
+    expect(read).toHaveBeenCalledTimes(2)
+    current = initial
+    expect(query.getState().stale).toBe(false)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('比較中のカード追加・同名編集・順序変更・名前索引の変更を検出する', () => {
+    const snapshot = createSnapshot()
+    const user = { ...snapshot.allCards[0], name: '比較用カード' }
+    snapshot.allCards.push(user)
+    snapshot.cardByName.set(user.name, user)
+    let current = createCalculationSnapshot(snapshot)
+    const query = createCalculationQuery(
+      snapshot,
+      createComparisonOptions(snapshot, () => current),
+    )
+    expect(query.getState().stale).toBe(false)
+
+    // 同じ内容を読み直しただけなら変更扱いしない
+    current.allCards[0] = { ...current.allCards[0] }
+    current.cardByName = new Map([...current.cardByName].reverse())
+    expect(query.getState().stale).toBe(false)
+    current.allCards[0] = { ...current.allCards[0], abilities: [] }
+    expect(query.getState().stale).toBe(true)
+
+    current = createCalculationSnapshot(snapshot)
+    current.allCards.reverse()
+    expect(query.getState().stale).toBe(true)
+    current = createCalculationSnapshot(snapshot)
+    current.cardByName.delete(user.name)
+    expect(query.getState().stale).toBe(true)
+    current = createCalculationSnapshot(snapshot)
+    current.allCards.push({ ...user, name: '追加' })
+    expect(query.getState().stale).toBe(true)
+    current = createCalculationSnapshot(snapshot)
+    user.abilities = []
+    expect(query.getState().stale).toBe(true)
+  })
+
   it('同じsnapshotから作るdigestは安定し、baselineの参照を共有しない', () => {
     const snapshot = createSnapshot()
     const query = createCalculationQuery(snapshot, { revision: 'revision-4' })

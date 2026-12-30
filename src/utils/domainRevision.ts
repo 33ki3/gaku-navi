@@ -100,21 +100,34 @@ export function serializeDomainValue(value: unknown): string {
 }
 
 /**
+ * 変更の有無だけを知りたい画面では、同じ参照を優先し、複製された値もハッシュ化せず比較する
+ *
+ * @param left - 前の設定値
+ * @param right - 更新後の設定値
+ * @returns キー順の違いを除いて同じ内容の場合はtrue
+ */
+export function isSameDomainValue(left: unknown, right: unknown): boolean {
+  return Object.is(left, right) || serializeDomainValue(left) === serializeDomainValue(right)
+}
+
+/**
  * 比較用文字列から軽量な64bit FNV-1aの内容印を作る
  *
  * @param value - 内容印を作る値
  * @returns 値の比較用の印
  */
 export function createDomainDigest(value: unknown): DomainDigest {
-  const serialized = serializeDomainValue(value)
-  let hash = 0xcbf29ce484222325n
-  const prime = 0x100000001b3n
-  // 比較用文字列を短い印へ変換する
-  for (const byte of new TextEncoder().encode(serialized)) {
-    hash ^= BigInt(byte)
-    hash = BigInt.asUintN(64, hash * prime)
+  // FNV-1aの64ビット値を上位・下位に分け、1バイトごとのBigInt生成を避ける。
+  // 乗数は 2^40 + 435。下位の積は2^41未満なので、繰り上がりも整数のまま求められる。
+  let high = 0xcbf29ce4
+  let low = 0x84222325
+  for (const byte of new TextEncoder().encode(serializeDomainValue(value))) {
+    const mixed = (low ^ byte) >>> 0
+    const product = mixed * 435
+    high = (high * 435 + (mixed << 8) + Math.floor(product / 0x100000000)) >>> 0
+    low = product >>> 0
   }
-  return hash.toString(16).padStart(16, '0')
+  return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0')
 }
 
 /**

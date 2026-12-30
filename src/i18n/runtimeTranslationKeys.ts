@@ -24,6 +24,7 @@ const cards = data.inflateCards(rawCards)
 const localeRoots = new Set(Object.keys(locale))
 const dottedPathPattern = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+$/
 const nonExtractedTranslationKeys = [
+  'ui.message.startup_load_failed',
   'ui.message.import_item_unit_members',
   'ui.message.import_item_unit_result',
   'ui.message.import_reason_invalid_array_item',

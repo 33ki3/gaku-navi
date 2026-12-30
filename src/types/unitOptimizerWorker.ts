@@ -4,20 +4,14 @@
  * 画面とバックグラウンド計算の間で同じ形式を使い、
  * 計算開始・進捗・完了の通知を取り違えないようにする
  */
-import type { CardCountCustom, ScoreSettings, SupportCard } from './card'
-import type { UncapType } from './enums'
-import type { ExhaustiveProgress, UnitResult, UnitSimulatorSettings } from './unit'
+import type { ExhaustiveProgress, UnitResult } from './unit'
 
-/** バックグラウンド計算へ渡す最適化入力。カード一覧は名前から探せる形に整える */
-export interface UnitOptimizerWorkerInput {
-  settings: UnitSimulatorSettings
-  scoreSettings: ScoreSettings
-  cardUncaps: Record<string, UncapType>
-  cardCountCustom?: CardCountCustom
-  allCards: SupportCard[]
-  /** 最適編成から除外するサポート名 */
-  excludedCardNames: readonly string[]
-}
+/** WASMにはカード一覧の差し替えと再利用を明示し、通常の採点では保持しない */
+export const WorkerCardMode = {
+  Replace: 'replace',
+  Reuse: 'reuse',
+} as const
+export type WorkerCardMode = (typeof WorkerCardMode)[keyof typeof WorkerCardMode]
 
 /** バックグラウンド計算との通信メッセージ種別 */
 export const UnitOptimizerWorkerMessageType = {
@@ -28,22 +22,31 @@ export const UnitOptimizerWorkerMessageType = {
   Error: 'error',
 } as const
 
+/** 同じWorkerを再利用するときに、前の条件の通知を識別する */
+interface UnitOptimizerWorkerMessage {
+  /** 再利用するWorkerの要求番号。単発の計算では省略する */
+  requestId?: number
+}
+
 /** バックグラウンド計算の開始要求 */
-export interface UnitOptimizerWorkerStartRequest {
+export interface UnitOptimizerWorkerStartRequest extends UnitOptimizerWorkerMessage {
   type: (typeof UnitOptimizerWorkerMessageType)['Start']
   payload: {
-    input: UnitOptimizerWorkerInput
+    /** 画面で組み立てたWASMの入力。カード本体を別途複製せずバッファを移す */
+    input: Uint8Array<ArrayBuffer>
+    /** 初回にだけ送る画面側でコンパイル済みのWASM */
+    module?: WebAssembly.Module
   }
 }
 
 /** バックグラウンド計算の進捗通知 */
-export interface UnitOptimizerWorkerProgressResponse {
+export interface UnitOptimizerWorkerProgressResponse extends UnitOptimizerWorkerMessage {
   type: (typeof UnitOptimizerWorkerMessageType)['Progress']
   payload: ExhaustiveProgress
 }
 
 /** バックグラウンド計算中に見つかった最良結果の通知 */
-export interface UnitOptimizerWorkerBetterResponse {
+export interface UnitOptimizerWorkerBetterResponse extends UnitOptimizerWorkerMessage {
   type: (typeof UnitOptimizerWorkerMessageType)['Better']
   payload: {
     result: UnitResult | null
@@ -51,15 +54,16 @@ export interface UnitOptimizerWorkerBetterResponse {
 }
 
 /** バックグラウンド計算の完了通知 */
-export interface UnitOptimizerWorkerDoneResponse {
+export interface UnitOptimizerWorkerDoneResponse extends UnitOptimizerWorkerMessage {
   type: (typeof UnitOptimizerWorkerMessageType)['Done']
   payload: {
-    result: UnitResult | null
+    /** カード名だけを含むWASMの応答。画面のマスタへ照合してカードを復元する */
+    output: Uint8Array<ArrayBuffer>
   }
 }
 
 /** バックグラウンド計算の異常通知 */
-export interface UnitOptimizerWorkerErrorResponse {
+export interface UnitOptimizerWorkerErrorResponse extends UnitOptimizerWorkerMessage {
   type: (typeof UnitOptimizerWorkerMessageType)['Error']
   payload: {
     message: string

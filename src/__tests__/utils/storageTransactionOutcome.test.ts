@@ -30,6 +30,48 @@ describe('storageTransaction', () => {
     expect(setItemSpy).not.toHaveBeenCalled()
   })
 
+  it('重複キーは最後の指定を採用し、値の変わるキーだけを一度保存する', () => {
+    localStorage.setItem('first', 'same')
+    const entries = [
+      ['first', 'temporary'],
+      ['second', 'old'],
+      ['first', 'same'],
+      ['second', 'new'],
+    ] as const
+    const snapshot = createStorageSnapshot(entries)
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+    const result = applyStorageEntries(entries, snapshot!)
+
+    expect(result).toMatchObject({
+      outcome: StorageTransactionOutcome.Committed,
+      changed: true,
+      writtenKeys: ['second'],
+    })
+    expect(setItemSpy).toHaveBeenCalledExactlyOnceWith('second', 'new')
+    expect(localStorage.getItem('first')).toBe('same')
+  })
+
+  it('書き込みを省いたキーも保存後に検証し、他タブの更新を上書きしない', () => {
+    localStorage.setItem('first', 'same')
+    const entries = [
+      ['second', 'new'],
+      ['first', 'same'],
+    ] as const
+    const snapshot = createStorageSnapshot(entries)
+    const nativeSetItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation((key, value) => {
+      nativeSetItem.call(localStorage, key, value)
+      if (key === 'second') nativeSetItem.call(localStorage, 'first', 'other')
+    })
+
+    const result = applyStorageEntries(entries, snapshot!)
+
+    expect(result.outcome).toBe(StorageTransactionOutcome.UnknownOutcome)
+    expect(result.issues).toEqual([{ phase: 'verify', key: 'first' }])
+    expect(localStorage.getItem('first')).toBe('other')
+  })
+
   it('途中の保存失敗を元へ戻せた場合はrolled_backを返す', () => {
     localStorage.setItem('first', 'old-first')
     localStorage.setItem('second', 'old-second')

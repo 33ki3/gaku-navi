@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -16,7 +17,7 @@ import {
   getScheduleData,
 } from '../../data'
 import { initializeCards } from '../../data/card/cards'
-import type { ActionCounts, ParameterValues, ScoreSettings, SupportCard } from '../../types/card'
+import type { ActionCounts, CardCountCustom, ParameterValues, ScoreSettings } from '../../types/card'
 import * as enums from '../../types/enums'
 import type { UnitSimulatorSettings } from '../../types/unit'
 import type { OptimizeInput } from '../../types/unitOptimizer'
@@ -36,25 +37,15 @@ import {
   isLessonActivity,
   randomizeOtherScheduleActivities,
 } from '../../../tests/fixtures/seededOptimizerSchedule'
-import {
-  type OptimizerCaseKind,
-  expandedCandidateLimit,
-  getCandidateRetryLimit,
-  getInitialCandidateLimit,
-  historicalCandidateLimitRegressions,
-  isNonBlockingRandomizedResult,
-} from './cpSatCandidateLimitPolicy'
 import { createCardScoreCalculationContext } from '../../utils/calculator/calculateCardScores'
-import { calculateParameterBonus } from '../../utils/calculator/parameterBonus'
 import { mergeScheduleCounts, normalizeScoreSettingsDerived } from '../../utils/scoreSettings'
 import { getLockedRentalCardName } from '../../utils/unitCardSelection'
-import {
-  createFixedCandidates,
-  createRentalPool,
-  prepareCandidates,
-} from '../../utils/unitOptimizer/candidatePreparation'
-import { getSynergyExtraCount } from '../../utils/unitOptimizer/synergyScore'
-import { createUnitScoringContext, exhaustiveOptimizeAsync } from '../../utils/unitSimulator'
+import { createUnitScoringContext } from '../../utils/unitOptimizer/unitScoringContext'
+import { runUnitOptimizerWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
+import { isEnumValue } from '../../utils/valueValidation'
+import { type CpSatCandidate, prepareCpSatCandidates } from './cpSatCandidates'
+import { isNonBlockingRandomizedResult } from './cpSatMatrixPolicy'
+import { CandidateMode, CpSatStatus, OptimizerCaseKind } from './enums'
 
 /** 数値設定を検証して読み、誤入力で検証を無制限に実行しない
  *
@@ -107,9 +98,6 @@ const verifierProcessGracePeriodMs = 30_000
 
 /** マトリクス全体の起動・終了処理に見込む猶予 */
 const matrixSetupGracePeriodMs = 60_000
-
-/** シナジー提供数をVerifierの入力形式へ変換するためのアクション順 */
-const actionIds = Object.values(enums.ActionIdType)
 
 /** 点数を個別に集計する3属性 */
 const parameterTypes = [enums.ParameterType.Vocal, enums.ParameterType.Dance, enums.ParameterType.Visual]
@@ -266,10 +254,12 @@ for (const { id } of ActionCategoryList) {
   }
 }
 
+type MatrixScenario = typeof enums.ScenarioType.Hajime | typeof enums.ScenarioType.Hif
+
 /** 1つの検証条件で使うシナリオ、レッスン配分、授業属性 */
 interface Variant {
   /** HIFまたは初レジェンドのシナリオ値 */
-  scenario: typeof enums.ScenarioType.Hajime | typeof enums.ScenarioType.Hif
+  scenario: MatrixScenario
   /** レポートとケース絞り込みで使う人向けの条件名 */
   label: string
   /** レッスン回数がもっとも多い属性 */
@@ -309,34 +299,23 @@ interface OptimizerMatrixCase {
   kind: OptimizerCaseKind
 }
 
-describe('CP-SAT候補上限ポリシー', () => {
-  it.each(historicalCandidateLimitRegressions)(
-    '候補不足が見つかった固定回帰 $variant / $plan を50枚で検証する',
-    ({ variant, plan }) => {
-      expect(getInitialCandidateLimit('all-four-control', 'hajime', variant, plan, 30)).toBe(expandedCandidateLimit)
-      expect(getInitialCandidateLimit('randomized', 'hajime', variant, plan, 30)).toBe(30)
-    },
-  )
-
-  it('ランダムケースだけ、CP-SATが上回った場合に50枚で再試行する', () => {
-    expect(getCandidateRetryLimit('randomized', 30, 6074, 6076)).toBe(expandedCandidateLimit)
-    expect(getCandidateRetryLimit('randomized', 30, 6074, 6074)).toBeUndefined()
-    expect(getCandidateRetryLimit('randomized', 30, 6074, undefined)).toBeUndefined()
-    expect(getCandidateRetryLimit('all-four-control', 30, 6074, 6076)).toBeUndefined()
-    expect(getCandidateRetryLimit('randomized', expandedCandidateLimit, 6074, 6076)).toBeUndefined()
+describe('CP-SATの必須チェックの判定', () => {
+  it.each([CpSatStatus.NonOptimal, CpSatStatus.Unknown])('ランダムケースの%sは必須チェックを止めない', (status) => {
+    expect(isNonBlockingRandomizedResult(OptimizerCaseKind.Randomized, status)).toBe(true)
+    expect(isNonBlockingRandomizedResult(OptimizerCaseKind.AllFourControl, status)).toBe(false)
   })
 
-  it.each(['non_optimal', 'unknown'])('ランダムケースの%sは必須チェックを止めない', (status) => {
-    expect(isNonBlockingRandomizedResult('randomized', status)).toBe(true)
-    expect(isNonBlockingRandomizedResult('all-four-control', status)).toBe(false)
+  it.each([
+    CpSatStatus.InvalidInput,
+    CpSatStatus.InvalidCandidate,
+    CpSatStatus.ScoreMismatch,
+    CpSatStatus.ModelInvalid,
+    CpSatStatus.NoLegalLineup,
+    CpSatStatus.SolverError,
+    CpSatStatus.Error,
+  ])('ランダムケースでも%sは失敗扱いにする', (status) => {
+    expect(isNonBlockingRandomizedResult(OptimizerCaseKind.Randomized, status)).toBe(false)
   })
-
-  it.each(['model_invalid', 'no_legal_lineup', 'solver_error', 'error'])(
-    'ランダムケースでも%sは失敗扱いにする',
-    (status) => {
-      expect(isNonBlockingRandomizedResult('randomized', status)).toBe(false)
-    },
-  )
 })
 
 /** 全シャードで属性・授業条件を共有し、レッスン配分だけを変えたランダム条件を作る */
@@ -413,9 +392,9 @@ function buildOptimizerMatrixCases(seed: string): OptimizerMatrixCase[] {
 
     const cases: OptimizerMatrixCase[] = [
       ...fixedControlVariants.flatMap((variant) =>
-        plans.map((plan) => ({ variant, plan, kind: 'all-four-control' as const })),
+        plans.map((plan) => ({ variant, plan, kind: OptimizerCaseKind.AllFourControl })),
       ),
-      ...plans.map((plan) => ({ variant: randomizedVariant, plan, kind: 'randomized' as const })),
+      ...plans.map((plan) => ({ variant: randomizedVariant, plan, kind: OptimizerCaseKind.Randomized })),
     ]
     const expectedCaseCount = (fixedControlVariants.length + 1) * plans.length
     if (cases.length !== expectedCaseCount) {
@@ -441,13 +420,15 @@ const matrixTestTimeoutMs =
 /** アプリOptimizerが出した基準編成と点数 */
 interface OptimizerMatrixResult {
   /** 基準編成を計算したシナリオ */
-  scenario: Variant['scenario']
+  scenario: MatrixScenario
   /** 基準編成を計算したレッスン条件 */
   variant: string
   /** 基準編成を計算した育成プラン */
   plan: string
   /** Verifierで再計算して一致を確認する基準点 */
   score: number
+  /** 上限に達した属性を判定するための、基準編成のパラボ加点 */
+  parameterBonus: ParameterValues
   /** 6枚の編成とレンタル枠のカード */
   members: {
     name: string
@@ -455,44 +436,8 @@ interface OptimizerMatrixResult {
     uncap: enums.UncapType
     isRental: boolean
     cardScore: number
+    parameterBonus: number
   }[]
-}
-
-interface OptimizerCandidateAttempt {
-  candidateLimit: number
-  evaluatedCombos: number
-  verificationResult: OptimizerMatrixResult
-  payload: ReturnType<typeof makePayload>
-  output: Record<string, unknown>
-  outputWithUncaps: Record<string, unknown>
-  status: string
-}
-
-function serializeCandidateAttempt(
-  attempt: OptimizerCandidateAttempt,
-  seeds: { runSeed: string; uncapSeed?: string; settingsSeed?: string },
-): Record<string, unknown> {
-  const candidateScore = attempt.verificationResult.score
-  const bestKnownScore = typeof attempt.output.bestKnownScore === 'number' ? attempt.output.bestKnownScore : null
-  const optimalScore = typeof attempt.output.optimalScore === 'number' ? attempt.output.optimalScore : null
-  const theoreticalScore = bestKnownScore ?? optimalScore
-
-  return {
-    candidateLimit: attempt.candidateLimit,
-    runSeed: seeds.runSeed,
-    uncapSeed: seeds.uncapSeed ?? null,
-    randomizedSettingsSeed: seeds.settingsSeed ?? null,
-    candidatePool: attempt.payload.candidatePool,
-    candidateScore,
-    bestKnownScore,
-    optimalScore,
-    scoreDifference: theoreticalScore === null ? null : theoreticalScore - candidateScore,
-    status: attempt.status,
-    solverStatus: attempt.output.solverStatus ?? null,
-    optimalityProven: attempt.output.optimalityProven ?? null,
-    appOptimizerLineup: attempt.verificationResult.members,
-    bestLineup: attempt.outputWithUncaps.bestLineup ?? null,
-  }
 }
 
 /** Actionsログに載せる編成名を、Verifierとアプリの両方の形式から整形する */
@@ -525,7 +470,12 @@ function formatLineup(value: unknown): string {
 }
 
 /** CP-SAT編成にも同じ所持状態の凸数を付けて結果へ記録する */
-function addUncapsToLineup(value: unknown, cardUncaps: Record<string, enums.UncapType>, cardScores: unknown): unknown {
+function addUncapsToLineup(
+  value: unknown,
+  cardUncaps: Record<string, enums.UncapType>,
+  cardScores: unknown,
+  payload: ReturnType<typeof makePayload>,
+): unknown {
   if (!Array.isArray(value)) return value
 
   return value.map((member) => {
@@ -534,11 +484,14 @@ function addUncapsToLineup(value: unknown, cardUncaps: Record<string, enums.Unca
     }
     const uncap = 'isRental' in member && member.isRental === true ? enums.UncapType.Four : cardUncaps[member.name]
     if (uncap === undefined) throw new Error(`No uncap level was generated for ${member.name}`)
-    const cardScore =
-      typeof cardScores === 'object' && cardScores !== null && 'cardId' in member && typeof member.cardId === 'string'
-        ? Reflect.get(cardScores, member.cardId)
-        : undefined
-    return { ...member, uncap, ...(typeof cardScore === 'number' ? { cardScore } : {}) }
+    if (!('cardId' in member) || typeof member.cardId !== 'string' || !cardScores || typeof cardScores !== 'object')
+      return { ...member, uncap }
+    const score = Reflect.get(cardScores, member.cardId)
+    const card = payload.cards.find((candidate) => candidate.id === member.cardId)
+    if (!card || typeof score !== 'number') return { ...member, uncap }
+    // CP-SATのカード点は連携込み・パラボ抜き。表示時だけWASMの単体パラボを加える
+    const parameterBonus = card.parameterBonus
+    return { ...member, uncap, cardScore: score + parameterBonus, parameterBonus }
   })
 }
 
@@ -555,7 +508,7 @@ interface ExportedSettings {
     /** 保存時に省略された項目はアプリ既定値で補う編成条件 */
     [constant.UNIT_SIMULATOR_STORAGE_KEY]: Partial<UnitSimulatorSettings>
     /** カードごとのカスタム所持枚数を表し、未保存なら空の設定として扱う */
-    [constant.CARD_COUNT_CUSTOM_KEY]?: OptimizeInput['cardCountCustom']
+    [constant.CARD_COUNT_CUSTOM_KEY]?: CardCountCustom
   }
 }
 
@@ -911,40 +864,18 @@ function applyScheduleVariant(
   return updated
 }
 
+function candidateMode(isRental: boolean) {
+  return isRental ? CandidateMode.Rental : CandidateMode.Normal
+}
+
 /** 同じ名前でも通常候補とレンタル候補を区別できるSolver用IDを作る
  *
  * @param name 候補カード名
  * @param mode 通常枠、レンタル枠、またはどちらでも使える候補の区分
  * @returns CP-SAT入力で一意になるID
  */
-function cardId(name: string, mode: 'normal' | 'rental' | 'shared'): string {
+function cardId(name: string, mode: CandidateMode): string {
   return `${mode}:${name}`
-}
-
-/** 1候補のスコアに関わる値をVerifierのカード情報形式へ変換する
- *
- * @param candidate アプリOptimizerが作った通常またはレンタル候補
- * @returns 型、属性、基礎点、パラボ、提供アクション、シナジー条件
- */
-function toModelCardFacts(candidate: ReturnType<typeof prepareCandidates>[number]) {
-  const providedActions = Object.fromEntries(
-    candidate.providedActionEntries.map(({ actionIdx, count }) => [actionIds[actionIdx], count]),
-  )
-  const synergyAbilities = candidate.synergyAbilities.map((ability) => ({
-    actionId: actionIds[ability.actionIdx],
-    parsedValue: ability.parsedValue,
-    maxCount: ability.maxCount ?? null,
-    usedCount: ability.usedCount,
-  }))
-  return {
-    type: candidate.card.type,
-    parameterType: candidate.card.parameter_type,
-    spCategory: candidate.spCategory,
-    baseScoreWithoutParamBonus: candidate.baseScoreWithoutParamBonus,
-    paramBonusPercent: candidate.paramBonusPercent,
-    providedActions,
-    synergyAbilities,
-  }
 }
 
 /** 共通スコア情報に所有状態と編成枠の可否を加え、Verifier用カードにする
@@ -955,16 +886,10 @@ function toModelCardFacts(candidate: ReturnType<typeof prepareCandidates>[number
  * @param rentalAllowed レンタル枠で選べる候補か
  * @returns CP-SATが選択可否と枠の制約に使うカード情報
  */
-function toModelCard(
-  candidate: ReturnType<typeof prepareCandidates>[number],
-  id: string,
-  normalAllowed: boolean,
-  rentalAllowed: boolean,
-) {
+function toModelCard(candidate: CpSatCandidate, id: string, normalAllowed: boolean, rentalAllowed: boolean) {
   return {
     id,
-    name: candidate.card.name,
-    ...toModelCardFacts(candidate),
+    ...candidate,
     normalAllowed,
     rentalAllowed,
   }
@@ -980,21 +905,19 @@ function toModelCard(
  * @returns 属性ごとのサポート点とパラボ点の上限寄与
  */
 function getCandidatePotential(
-  candidate: ReturnType<typeof prepareCandidates>[number],
-  candidates: ReturnType<typeof prepareCandidates>,
-  parameterBonusRows: ReturnType<typeof createCardScoreCalculationContext>['parameterBonusRows'],
+  candidate: CpSatCandidate,
+  candidates: readonly CpSatCandidate[],
+  parameterBonusRows: readonly ParameterValues[],
 ): { support: ParameterValues; parameterBonus: ParameterValues } {
   // 残り5枚が提供回数を最大化した点を見積もり、負のシナジー値は0点として扱う
   let maximumSynergy = 0
   for (const ability of candidate.synergyAbilities) {
-    const actionId = actionIds[ability.actionIdx]
-    if (actionId === undefined) throw new Error(`Unknown action index ${ability.actionIdx}`)
     const actionProviders = new Map<string, number>()
     for (const other of candidates) {
-      if (other.card.name === candidate.card.name) continue
+      if (other.name === candidate.name) continue
       actionProviders.set(
-        other.card.name,
-        Math.max(actionProviders.get(other.card.name) ?? 0, other.providedActionsVec[ability.actionIdx]),
+        other.name,
+        Math.max(actionProviders.get(other.name) ?? 0, other.providedActions[ability.actionId] ?? 0),
       )
     }
     const maximumOtherCount = [...actionProviders.values()]
@@ -1013,7 +936,7 @@ function getCandidatePotential(
     [enums.ParameterType.Dance]: 0,
     [enums.ParameterType.Visual]: 0,
   }
-  support[candidate.card.parameter_type] = candidate.baseScoreWithoutParamBonus + maximumSynergy
+  support[candidate.parameterType] = candidate.baseScoreWithoutParamBonus + maximumSynergy
   const parameterBonus: ParameterValues = {
     [enums.ParameterType.Vocal]: 0,
     [enums.ParameterType.Dance]: 0,
@@ -1040,44 +963,35 @@ function getCandidatePotential(
  */
 function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   const schedule = createCardScoreCalculationContext(input.scoreSettings)
-  // アプリと同じ候補準備処理から、通常枠・固定枠・レンタル枠をそろえる
-  const normalCandidates = prepareCandidates(input, schedule)
+  // アプリと同じ条件で通常枠・固定枠・レンタル枠をそろえる
+  const { normalCandidates, rentalCandidates } = prepareCpSatCandidates(input, schedule)
   const fixedRentalName = getLockedRentalCardName(input.settings)
   const fixedNormalCandidates = normalCandidates.filter(
-    (candidate) => input.settings.lockedCards.includes(candidate.card.name) && candidate.card.name !== fixedRentalName,
+    (candidate) => input.settings.lockedCards.includes(candidate.name) && candidate.name !== fixedRentalName,
   )
-  const fixedTypeCounts = Object.fromEntries(
-    parameterTypes.map((type) => [
-      type,
-      fixedNormalCandidates.filter((candidate) => candidate.card.type === type).length +
-        (fixedRentalName && input.cardByName.get(fixedRentalName)?.type === type ? 1 : 0),
-    ]),
-  ) as Record<enums.ParameterType, number>
-  const adjustedTypeCountMax = Object.fromEntries(
-    parameterTypes.map((type) => [type, Math.max(input.settings.typeCountMax[type], fixedTypeCounts[type])]),
-  ) as UnitSimulatorSettings['typeCountMax']
+  const adjustedTypeCountMax = { ...input.settings.typeCountMax }
+  for (const type of parameterTypes) {
+    const fixedCount =
+      fixedNormalCandidates.filter((candidate) => candidate.type === type).length +
+      (fixedRentalName && input.cardByName.get(fixedRentalName)?.type === type ? 1 : 0)
+    adjustedTypeCountMax[type] = Math.max(adjustedTypeCountMax[type], fixedCount)
+  }
   const adjustedInput: OptimizeInput = {
     ...input,
     settings: { ...input.settings, typeCountMax: adjustedTypeCountMax },
   }
-  // 固定済み通常カードをレンタル候補から外し、アプリと同じ貸出候補を作る
-  const fixedNormalNames = new Set(fixedNormalCandidates.map((candidate) => candidate.card.name))
-  const rentalCandidates = createRentalPool(
-    adjustedInput,
-    schedule,
-    fixedNormalNames,
-    input.allCards.length + 1,
-    normalCandidates,
-  )
-  const fixedCandidates = createFixedCandidates(adjustedInput, normalCandidates, rentalCandidates)
+  const fixedCandidates = [
+    ...fixedNormalCandidates,
+    ...rentalCandidates.filter((candidate) => candidate.name === fixedRentalName),
+  ]
   // 同じカードの通常枠・レンタル枠をそれぞれ用意し、Solverにどちらで使うか選ばせる
   const allModeCandidates = [
     ...normalCandidates.map((candidate) => ({ candidate, isRental: false })),
     ...rentalCandidates.map((candidate) => ({ candidate, isRental: true })),
   ]
   const scoringContext = createUnitScoringContext(adjustedInput)
-  const normalCandidatesByName = new Map(normalCandidates.map((candidate) => [candidate.card.name, candidate]))
-  const rentalCandidatesByName = new Map(rentalCandidates.map((candidate) => [candidate.card.name, candidate]))
+  const normalCandidatesByName = new Map(normalCandidates.map((candidate) => [candidate.name, candidate]))
+  const rentalCandidatesByName = new Map(rentalCandidates.map((candidate) => [candidate.name, candidate]))
   // 基準編成の各カードを、通常枠かレンタル枠かに合わせて候補一覧から引き直す
   const baselineCandidates = result.members.flatMap((member) => {
     const candidate = member.isRental
@@ -1087,9 +1001,9 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   })
   if (baselineCandidates.length !== result.members.length)
     throw new Error('Optimizer result is missing from the full candidate pool')
-  const baselineTypeCounts = new Map<SupportCard['type'], number>()
+  const baselineTypeCounts = new Map<enums.CardType, number>()
   for (const candidate of baselineCandidates) {
-    baselineTypeCounts.set(candidate.card.type, (baselineTypeCounts.get(candidate.card.type) ?? 0) + 1)
+    baselineTypeCounts.set(candidate.type, (baselineTypeCounts.get(candidate.type) ?? 0) + 1)
   }
   for (const type of parameterTypes) {
     const count = baselineTypeCounts.get(type) ?? 0
@@ -1099,37 +1013,11 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
       )
     }
   }
-  // 基礎点、パラボ、提供数を先に集計し、全カードの提供数がそろってからシナジーを計算する
-  const totalProvided = new Float64Array(actionIds.length)
-  const baselineSupport: ParameterValues = {
-    [enums.ParameterType.Vocal]: 0,
-    [enums.ParameterType.Dance]: 0,
-    [enums.ParameterType.Visual]: 0,
-  }
-  const baselinePercent: ParameterValues = { ...adjustedInput.settings.paramBonusPercent }
-  for (const candidate of baselineCandidates) {
-    for (const entry of candidate.providedActionEntries) totalProvided[entry.actionIdx] += entry.count
-    baselineSupport[candidate.card.parameter_type] += candidate.baseScoreWithoutParamBonus
-    for (const type of parameterTypes) baselinePercent[type] += candidate.paramBonusPercent[type]
-  }
-  // 1巡目の提供数から、各カードが他の選出カードから受けるシナジー点を加算する
-  for (const candidate of baselineCandidates) {
-    for (const ability of candidate.synergyAbilities) {
-      const otherCount = totalProvided[ability.actionIdx] - candidate.providedActionsVec[ability.actionIdx]
-      const extraCount = getSynergyExtraCount(ability, otherCount)
-      baselineSupport[candidate.card.parameter_type] += Math.floor(ability.parsedValue * extraCount)
-    }
-  }
-  const baselineParameterBonus = calculateParameterBonus(schedule.parameterBonusRows, baselinePercent)
-  // 属性ごとに初期値、サポート点、パラボ点を足し、基準編成の上限到達状態を調べる
-  const baselineParameters: ParameterValues = {
-    [enums.ParameterType.Vocal]:
-      scoringContext.nonSupportParams.vocal + baselineSupport.vocal + baselineParameterBonus.vocal,
-    [enums.ParameterType.Dance]:
-      scoringContext.nonSupportParams.dance + baselineSupport.dance + baselineParameterBonus.dance,
-    [enums.ParameterType.Visual]:
-      scoringContext.nonSupportParams.visual + baselineSupport.visual + baselineParameterBonus.visual,
-  }
+  // 上限判定にはアプリの基準編成の内訳を使う。編成の点数自体はPython側で独立に検証する
+  const baselineParameters: ParameterValues = { ...scoringContext.nonSupportParams }
+  for (const type of parameterTypes) baselineParameters[type] += result.parameterBonus[type]
+  for (const member of result.members)
+    baselineParameters[member.parameterType] += member.cardScore - member.parameterBonus
   // 基準編成ですでに上限へ達した軸は候補寄与を加えず、未到達の軸だけを候補上限へ加える
   const scoreWeights: ParameterValues = {
     vocal: scoringContext.paramCap !== null && baselineParameters.vocal + 0.000001 >= scoringContext.paramCap ? 0 : 1,
@@ -1164,61 +1052,56 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   const potentials = potentialParts.map(({ support, parameterBonus }) =>
     parameterTypes.reduce((sum, type) => sum + scoreWeights[type] * (support[type] + parameterBonus[type]), 0),
   )
-  const baselineModes = new Set(
-    result.members.map((member) => `${member.isRental ? 'rental' : 'normal'}:${member.name}`),
-  )
+  const baselineModes = new Set(result.members.map((member) => cardId(member.name, candidateMode(member.isRental))))
   const modeIndexByKey = new Map(
-    allModeCandidates.map(({ candidate, isRental }, index) => [
-      `${isRental ? 'rental' : 'normal'}:${candidate.card.name}`,
-      index,
-    ]),
+    allModeCandidates.map(({ candidate, isRental }, index) => [cardId(candidate.name, candidateMode(isRental)), index]),
   )
   const fixedModes = new Set(
     fixedCandidates.map((candidate) => {
-      const isRental = candidate.card.name === fixedRentalName
-      return `${isRental ? 'rental' : 'normal'}:${candidate.card.name}`
+      const isRental = candidate.name === fixedRentalName
+      return cardId(candidate.name, candidateMode(isRental))
     }),
   )
   // 同名カードは通常・レンタルのどちらか一方だけ選べるため、高い方を上限候補に使う
-  const potentialByName = new Map<string, { type: SupportCard['type']; potential: number }>()
+  const potentialByName = new Map<string, { type: enums.CardType; potential: number }>()
   allModeCandidates.forEach(({ candidate }, index) => {
-    const previous = potentialByName.get(candidate.card.name)
+    const previous = potentialByName.get(candidate.name)
     if (!previous || potentials[index] > previous.potential) {
-      potentialByName.set(candidate.card.name, { type: candidate.card.type, potential: potentials[index] })
+      potentialByName.set(candidate.name, { type: candidate.type, potential: potentials[index] })
     }
   })
   // この候補を含む6枚を仮定し、条件を満たす編成になり得ない場合は候補を除く
   const maximumTeamScoreWithCandidate = (candidateIndex: number): number => {
     const { candidate, isRental } = allModeCandidates[candidateIndex]
-    const modeKey = `${isRental ? 'rental' : 'normal'}:${candidate.card.name}`
-    const fixedModeForCandidate = [...fixedModes].find((fixedMode) => fixedMode.endsWith(`:${candidate.card.name}`))
+    const modeKey = cardId(candidate.name, candidateMode(isRental))
+    const fixedModeForCandidate = [...fixedModes].find((fixedMode) => fixedMode.endsWith(`:${candidate.name}`))
     if (fixedModeForCandidate && fixedModeForCandidate !== modeKey) return Number.NEGATIVE_INFINITY
 
     const selectedNames = new Set<string>()
-    const typeCounts = new Map<SupportCard['type'], number>()
+    const typeCounts = new Map<enums.CardType, number>()
     let scoreBound = fixedScoreUpperBound
-    const addName = (name: string, type: SupportCard['type'], potential: number) => {
+    const addName = (name: string, type: enums.CardType, potential: number) => {
       selectedNames.add(name)
       typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1)
       scoreBound += potential
     }
-    const typeLimit = (type: SupportCard['type']) =>
+    const typeLimit = (type: enums.CardType) =>
       type === enums.CardType.Assist ? constant.UNIT_SIZE : adjustedInput.settings.typeCountMax[type]
-    addName(candidate.card.name, candidate.card.type, potentials[candidateIndex])
+    addName(candidate.name, candidate.type, potentials[candidateIndex])
     for (const fixedCandidate of fixedCandidates) {
-      if (fixedCandidate.card.name === candidate.card.name) continue
-      const fixedIsRental = fixedCandidate.card.name === fixedRentalName
-      const fixedModeKey = `${fixedIsRental ? 'rental' : 'normal'}:${fixedCandidate.card.name}`
+      if (fixedCandidate.name === candidate.name) continue
+      const fixedIsRental = fixedCandidate.name === fixedRentalName
+      const fixedModeKey = cardId(fixedCandidate.name, candidateMode(fixedIsRental))
       const fixedIndex = modeIndexByKey.get(fixedModeKey)
       if (fixedIndex === undefined) return Number.NEGATIVE_INFINITY
-      addName(fixedCandidate.card.name, fixedCandidate.card.type, potentials[fixedIndex])
+      addName(fixedCandidate.name, fixedCandidate.type, potentials[fixedIndex])
     }
     if (selectedNames.size > constant.UNIT_SIZE) return Number.NEGATIVE_INFINITY
     for (const [type, count] of typeCounts) {
       if (count > typeLimit(type)) return Number.NEGATIVE_INFINITY
     }
 
-    const availableByType = new Map<SupportCard['type'], [string, { type: SupportCard['type']; potential: number }][]>()
+    const availableByType = new Map<enums.CardType, [string, { type: enums.CardType; potential: number }][]>()
     for (const entry of potentialByName.entries()) {
       const [name, { type }] = entry
       if (selectedNames.has(name)) continue
@@ -1262,17 +1145,17 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   // 全カード・レンタル候補のうち、最良でも基準点を超えない候補だけを除外する
   // 残った候補の中から実際の6枚編成を選び、最大点をCP-SATに証明させる
   const retainedCandidates = allModeCandidates.filter(({ candidate, isRental }, index) => {
-    const modeKey = `${isRental ? 'rental' : 'normal'}:${candidate.card.name}`
+    const modeKey = cardId(candidate.name, candidateMode(isRental))
     if (baselineModes.has(modeKey)) return true
     const optimisticScore = maximumTeamScoreWithCandidate(index)
     return Math.floor(optimisticScore + 0.000001) > result.score
   })
   // 枝刈り後の候補を同名カードごとにまとめ、同一カードの通常・レンタル両方を残す
   const normalByName = new Map(
-    retainedCandidates.filter((entry) => !entry.isRental).map(({ candidate }) => [candidate.card.name, candidate]),
+    retainedCandidates.filter((entry) => !entry.isRental).map(({ candidate }) => [candidate.name, candidate]),
   )
   const rentalByName = new Map(
-    retainedCandidates.filter((entry) => entry.isRental).map(({ candidate }) => [candidate.card.name, candidate]),
+    retainedCandidates.filter((entry) => entry.isRental).map(({ candidate }) => [candidate.name, candidate]),
   )
   const modeIds = new Map<string, { normal?: string; rental?: string }>()
   const cards: ReturnType<typeof toModelCard>[] = []
@@ -1282,26 +1165,26 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   for (const name of candidateNames) {
     const normal = normalByName.get(name)
     const rental = rentalByName.get(name)
-    if (normal && rental && JSON.stringify(toModelCardFacts(normal)) === JSON.stringify(toModelCardFacts(rental))) {
-      const id = cardId(name, 'shared')
+    if (normal && rental && JSON.stringify(normal) === JSON.stringify(rental)) {
+      const id = cardId(name, CandidateMode.Shared)
       cards.push(toModelCard(normal, id, true, true))
       modeIds.set(name, { normal: id, rental: id })
       continue
     }
     if (normal) {
-      const id = cardId(name, 'normal')
+      const id = cardId(name, CandidateMode.Normal)
       cards.push(toModelCard(normal, id, true, false))
       modeIds.set(name, { normal: id })
     }
     if (rental) {
-      const id = cardId(name, 'rental')
+      const id = cardId(name, CandidateMode.Rental)
       cards.push(toModelCard(rental, id, false, true))
       modeIds.set(name, { ...modeIds.get(name), rental: id })
     }
   }
 
   const candidateIds = result.members.map((member) => {
-    const id = modeIds.get(member.name)?.[member.isRental ? 'rental' : 'normal']
+    const id = modeIds.get(member.name)?.[candidateMode(member.isRental)]
     if (!id) throw new Error(`Optimizer result card is missing from the full candidate pool: ${member.name}`)
     return id
   })
@@ -1323,9 +1206,9 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
       nonSupportParams: scoringContext.nonSupportParams,
       paramCap: scoringContext.paramCap,
       fixedCardIds: fixedCandidates.map((candidate) => {
-        const mode = candidate.card.name === fixedRentalName ? 'rental' : 'normal'
-        const id = modeIds.get(candidate.card.name)?.[mode]
-        if (!id) throw new Error(`Fixed card is missing from the full candidate pool: ${candidate.card.name}`)
+        const mode = candidateMode(candidate.name === fixedRentalName)
+        const id = modeIds.get(candidate.name)?.[mode]
+        if (!id) throw new Error(`Fixed card is missing from the full candidate pool: ${candidate.name}`)
         return id
       }),
       fixedRentalCardIds: fixedRentalName
@@ -1417,9 +1300,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       }
       const normalizedCaseFilter = caseFilter ? normalizeCaseFilter(caseFilter) : undefined
       // 設定fixtureは固定し、カードはcheckout中の最新マスタから読み込む
-      initializeCards(
-        JSON.parse(readFileSync(resolve(process.cwd(), 'src/data/json/cards.json'), 'utf8')) as SupportCard[],
-      )
+      initializeCards(JSON.parse(readFileSync(resolve(process.cwd(), 'src/data/json/cards.json'), 'utf8')))
       const storedScore = exported.data[constant.SCORE_SETTINGS_STORAGE_KEY]
       const storedSchedule = exported.data[constant.SCHEDULE_SELECTIONS_STORAGE_KEY]
       const storedUnit: UnitSimulatorSettings = {
@@ -1429,7 +1310,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       const customCounts = exported.data[constant.CARD_COUNT_CUSTOM_KEY] ?? {}
       // ケース絞り込み時に、seed付きマトリクス外の任意条件も指定できるよう全Variantを用意する
       const variants = buildVariants()
-      // 例: variant.label=Vo7Da1_半分割 (scenario=HIF, lessonCounts={vocal:7,dance:1}, classType=visual), plan=Sense, kind=all-four-control。
+      // 例: variant.label=Vo7Da1_半分割 (scenario=HIF, lessonCounts={vocal:7,dance:1}, classType=visual), plan=Sense, kind=all_four_control
       // hif-7-1はこの形式で固定18件+seedで選ぶVariantの3プラン=21件。凸数・点数・予定の値はverifyJobで別に作る。
       // CASE_FILTERを指定した場合は、variant名とplanが一致する行だけを選ぶ。
       const selectedCases = optimizerMatrixCases.filter(({ variant, plan }) => {
@@ -1449,15 +1330,17 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           requestedPlan &&
           (!matrixShard || getOptimizerShard(requestedVariant) === matrixShard)
         ) {
-          selectedCases.push({ variant: requestedVariant, plan: requestedPlan, kind: 'randomized' })
+          selectedCases.push({ variant: requestedVariant, plan: requestedPlan, kind: OptimizerCaseKind.Randomized })
         }
       }
       if (selectedCases.length === 0) throw new Error(`No optimizer case matches ${caseFilter ?? 'the matrix'}`)
       if (!normalizedCaseFilter) expect(selectedCases).toHaveLength(matrixCaseCount)
 
       const randomizedVariants = [
-        ...optimizerMatrixCases.filter(({ kind }) => kind === 'randomized').map(({ variant }) => variant),
-        ...selectedCases.filter(({ kind }) => kind === 'randomized').map(({ variant }) => variant),
+        ...optimizerMatrixCases
+          .filter(({ kind }) => kind === OptimizerCaseKind.Randomized)
+          .map(({ variant }) => variant),
+        ...selectedCases.filter(({ kind }) => kind === OptimizerCaseKind.Randomized).map(({ variant }) => variant),
       ]
       const randomizedScheduleProfiles = new Map<
         string,
@@ -1548,6 +1431,8 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       const failures: string[] = []
       const jobs = selectedCases.flatMap(({ variant, plan, kind }, caseIndex) => {
         const key = `${variant.scenario}:${variant.label}`
+        // レポートの識別子は過去の実行結果と同じ表記で出力する
+        const reportKind = kind === OptimizerCaseKind.AllFourControl ? 'all-four-control' : kind
         const branchCounts: (2 | 3 | 4 | undefined)[] = splitMainTypeCounts
           ? variant.mainType === enums.ParameterType.Visual
             ? [2, 3, 4]
@@ -1555,7 +1440,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           : [undefined]
         // Vi主属性だけ2枚固定も含め、それ以外は3枚・4枚固定で比較する
         return branchCounts.map((mainTypeCount, branchIndex) => {
-          const resultKey = `${key}:${plan.label}:${kind}${mainTypeCount === undefined ? '' : `:main-${mainTypeCount}`}`
+          const resultKey = `${key}:${plan.label}:${reportKind}${mainTypeCount === undefined ? '' : `:main-${mainTypeCount}`}`
           if (resultKeys.has(resultKey)) throw new Error(`Duplicate optimizer result: ${resultKey}`)
           resultKeys.add(resultKey)
           return {
@@ -1564,6 +1449,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             variant,
             plan,
             kind,
+            reportKind,
             mainTypeCount,
           }
         })
@@ -1595,20 +1481,19 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       }
       writeReport()
 
-      /** 1ケースのTypeScript基準を作り、同じ入力でCP-SATの最適性を調べる */
+      /** 1ケースのRust/WASM結果を作り、同じ入力でCP-SATの最適性を調べる */
       async function verifyJob(job: (typeof jobs)[number]) {
-        const { index, resultKey, variant, plan, kind, mainTypeCount } = job
-        const isAllFourControl = kind === 'all-four-control'
-        const isRandomized = kind === 'randomized'
+        const { index, resultKey, variant, plan, kind, reportKind, mainTypeCount } = job
+        const isAllFourControl = kind === OptimizerCaseKind.AllFourControl
+        const isRandomized = kind === OptimizerCaseKind.Randomized
         const uncapSeed = isRandomized ? sharedUncapSeed : undefined
+        const uncapProfile = uncapSeed ? 'seeded-random-not-owned-to-4' : reportKind
         const randomizedSettingsSeed = isRandomized ? sharedSettingsSeed : undefined
         const cardUncaps = isRandomized
           ? sharedCardUncaps
           : Object.fromEntries(AllCards.map(({ name }) => [name, enums.UncapType.Four]))
         const randomizedScheduleProfile = isRandomized ? getRandomizedScheduleProfile(variant) : undefined
         let randomizedSettings: Record<string, unknown> | null = null
-        let candidateLimitRetry: Record<string, unknown> | null = null
-        let candidateRetryLogLabel: string | null = null
         try {
           const variantScheduleSelections = applyScheduleVariant(
             variant.scenario === enums.ScenarioType.Hif ? storedSchedule.hif : storedScore.scheduleSelections,
@@ -1640,16 +1525,8 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           const mainTypeMinimum = variant.mainType === enums.ParameterType.Visual ? 2 : 3
           typeCountMin[variant.mainType] = mainTypeCount ?? mainTypeMinimum
           typeCountMax[variant.mainType] = mainTypeCount ?? 4
-          const configuredCandidateLimit = storedUnit.exhaustiveCandidateLimit ?? constant.EXHAUSTIVE_CANDIDATE_LIMIT
           const settings: UnitSimulatorSettings = {
             ...storedUnit,
-            exhaustiveCandidateLimit: getInitialCandidateLimit(
-              kind,
-              variant.scenario,
-              variant.label,
-              plan.label,
-              configuredCandidateLimit,
-            ),
             plan: plan.value,
             typeCountMin,
             typeCountMax,
@@ -1686,105 +1563,51 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
               `CP-SAT randomized schedule ${scenarioLabels[variant.scenario]} ${variant.label}: ${JSON.stringify(randomizedSettings)}`,
             )
           }
-          async function verifyCandidateAttempt(attemptInput: OptimizeInput): Promise<OptimizerCandidateAttempt> {
-            // 同じ入力条件のまま候補上限だけを変え、アプリ候補とCP-SATを両方再計算する
-            let evaluatedCombos = 0
-            const optimized = await exhaustiveOptimizeAsync(
-              attemptInput,
-              () => {},
-              () => false,
-              undefined,
-              { onStats: (stats) => (evaluatedCombos = stats.evaluatedCombos) },
-            )
-            if (!optimized) {
-              const countLabel = mainTypeCount === undefined ? `${mainTypeMinimum}–4` : String(mainTypeCount)
-              throw new Error(`No legal optimizer result with ${typeLabels[variant.mainType]}${countLabel} cards`)
-            }
-            const verificationResult: OptimizerMatrixResult = {
-              scenario: variant.scenario,
-              variant: variant.label,
-              plan: plan.label,
-              score: optimized.totalScore,
-              members: optimized.members.map(({ card, isRental, result, supportSynergy }) => {
-                const uncap = isRental ? enums.UncapType.Four : cardUncaps[card.name]
-                if (uncap === undefined) throw new Error(`No uncap level was generated for ${card.name}`)
-                return {
-                  name: card.name,
-                  parameterType: card.parameter_type,
-                  uncap,
-                  isRental,
-                  cardScore: result.totalIncrease - result.parameterBonus + supportSynergy,
-                }
-              }),
-            }
-            const payload = makePayload(attemptInput, verificationResult)
-            const output: Record<string, unknown> = candidatePreviewEnabled
-              ? { status: 'preview' }
-              : await runVerifier(payload)
-            const outputWithUncaps = {
-              ...output,
-              bestLineup: addUncapsToLineup(output.bestLineup, cardUncaps, output.bestLineupCardScores),
-            }
-            return {
-              candidateLimit: attemptInput.settings.exhaustiveCandidateLimit ?? constant.EXHAUSTIVE_CANDIDATE_LIMIT,
-              evaluatedCombos,
-              verificationResult,
-              payload,
-              output,
-              outputWithUncaps,
-              status: String(output.status),
-            }
+          // アプリの探索と独立したCP-SATの証明を各1回実行し、所要時間も別々に記録する
+          let evaluatedCombos = 0
+          const optimizerStartedAt = performance.now()
+          const optimized = await runUnitOptimizerWasm(input, {
+            onStats: (stats) => (evaluatedCombos = stats.evaluatedCombos),
+          })
+          const optimizerElapsedMs = performance.now() - optimizerStartedAt
+          if (!optimized) {
+            const countLabel = mainTypeCount === undefined ? `${mainTypeMinimum}–4` : String(mainTypeCount)
+            throw new Error(`No legal optimizer result with ${typeLabels[variant.mainType]}${countLabel} cards`)
           }
-
-          const firstAttempt = await verifyCandidateAttempt(input)
-          let finalAttempt = firstAttempt
-          let status = firstAttempt.status
-          const retryLimit = getCandidateRetryLimit(
-            kind,
-            firstAttempt.candidateLimit,
-            firstAttempt.verificationResult.score,
-            firstAttempt.output.bestKnownScore,
-          )
-          if (retryLimit !== undefined) {
-            const seeds = { runSeed: matrixRunSeed, uncapSeed, settingsSeed: randomizedSettingsSeed }
-            candidateRetryLogLabel = `候補上限${firstAttempt.candidateLimit}枚で不一致→${retryLimit}枚を再試行`
-            const initialAttempt = serializeCandidateAttempt(firstAttempt, seeds)
-            try {
-              const retryAttempt = await verifyCandidateAttempt({
-                ...input,
-                settings: { ...input.settings, exhaustiveCandidateLimit: retryLimit },
-              })
-              const recovered = retryAttempt.status === 'optimal'
-              candidateLimitRetry = {
-                initial: initialAttempt,
-                retry: serializeCandidateAttempt(retryAttempt, seeds),
-                recovered,
-                nonBlocking: isNonBlockingRandomizedResult(kind, retryAttempt.status),
+          const verificationResult: OptimizerMatrixResult = {
+            scenario: variant.scenario,
+            variant: variant.label,
+            plan: plan.label,
+            score: optimized.totalScore,
+            parameterBonus: optimized.parameterBonus,
+            members: optimized.members.map(({ card, isRental, result, supportSynergy }) => {
+              const uncap = isRental ? enums.UncapType.Four : cardUncaps[card.name]
+              if (uncap === undefined) throw new Error(`No uncap level was generated for ${card.name}`)
+              return {
+                name: card.name,
+                parameterType: card.parameter_type,
+                uncap,
+                isRental,
+                cardScore: result.totalIncrease + supportSynergy,
+                parameterBonus: result.parameterBonus,
               }
-              finalAttempt = retryAttempt
-              status = recovered ? 'recovered' : retryAttempt.status
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error)
-              candidateLimitRetry = {
-                initial: initialAttempt,
-                retry: {
-                  candidateLimit: retryLimit,
-                  ...seeds,
-                  status: 'error',
-                  message,
-                },
-                recovered: false,
-              }
-              throw error
-            }
+            }),
           }
-          const nonBlocking = isNonBlockingRandomizedResult(kind, status)
-          if (!candidatePreviewEnabled && status !== 'optimal' && status !== 'recovered' && !nonBlocking) {
-            failures.push(`${resultKey}: ${JSON.stringify(finalAttempt.output)}`)
+          const payload = makePayload(input, verificationResult)
+          const output: Record<string, unknown> = candidatePreviewEnabled
+            ? { status: CpSatStatus.Preview }
+            : await runVerifier(payload)
+          const status = String(output.status)
+          const outputWithUncaps = {
+            ...output,
+            bestLineup: addUncapsToLineup(output.bestLineup, cardUncaps, output.bestLineupCardScores, payload),
           }
-          const { payload, verificationResult, evaluatedCombos, output, outputWithUncaps } = finalAttempt
+          const nonBlocking = isEnumValue(status, CpSatStatus) && isNonBlockingRandomizedResult(kind, status)
+          if (!candidatePreviewEnabled && status !== CpSatStatus.Optimal && !nonBlocking) {
+            failures.push(`${resultKey}: ${JSON.stringify(output)}`)
+          }
           caseResults[index] = {
-            kind,
+            kind: reportKind,
             runSeed: matrixRunSeed,
             scenario: scenarioLabels[variant.scenario],
             variant: variant.label,
@@ -1792,18 +1615,17 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             classType: variant.classType,
             hifLessonSplitSub: variant.hifLessonSplitSub ?? null,
             plan: plan.label,
-            uncapProfile: uncapSeed ? 'seeded-random-not-owned-to-4' : 'all-four-control',
+            uncapProfile,
             uncapSeed: uncapSeed ?? null,
             randomizedSettingsSeed: randomizedSettingsSeed ?? null,
             randomizedSettings,
             mainType: variant.mainType,
             mainTypeCount: mainTypeCount ?? null,
-            candidateLimit: finalAttempt.candidateLimit,
-            candidateLimitRetry,
             nonBlocking,
             candidateScore: verificationResult.score,
             appOptimizerLineup: verificationResult.members,
             appOptimizerEvaluatedCombos: evaluatedCombos,
+            appOptimizerElapsedMs: Number(optimizerElapsedMs.toFixed(3)),
             ...payload.candidatePool,
             typeCountMin: payload.problem.typeCountMin,
             typeCountMax: payload.problem.typeCountMax,
@@ -1821,17 +1643,16 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
               `${scenarioLabels[variant.scenario]} ${variant.label} ${plan.label}: ${status}; ` +
               `${uncapSeed ? `凸数seed=${uncapSeed}` : '全カード4凸'}; ` +
               `${randomizedSettingsSeed ? `設定seed=${randomizedSettingsSeed}; ` : ''}` +
-              `${candidateRetryLogLabel ? `${candidateRetryLogLabel}; ` : ''}` +
               `最適編成 ${verificationResult.score}点 [${appLineup}]; ` +
               `理論編成 ${verifiedScore === undefined ? '未確定' : `${verifiedScore}点`} [${verifiedLineup}] ` +
-              `(candidate limit=${finalAttempt.candidateLimit}, app combinations=${evaluatedCombos}, ` +
+              `(Rust/WASM ${optimizerElapsedMs.toFixed(1)}ms, app combinations=${evaluatedCombos}, ` +
               `${payload.candidatePool.afterSafePruning}/${payload.candidatePool.beforeSafePruning} CP-SAT candidates)`,
           )
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           failures.push(`${resultKey}: ${message}`)
           caseResults[index] = {
-            kind,
+            kind: reportKind,
             runSeed: matrixRunSeed,
             scenario: scenarioLabels[variant.scenario],
             variant: variant.label,
@@ -1841,12 +1662,11 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             plan: plan.label,
             mainType: variant.mainType,
             mainTypeCount: mainTypeCount ?? null,
-            uncapProfile: uncapSeed ? 'seeded-random-not-owned-to-4' : 'all-four-control',
+            uncapProfile,
             uncapSeed: uncapSeed ?? null,
             randomizedSettingsSeed: randomizedSettingsSeed ?? null,
             randomizedSettings,
-            candidateLimitRetry,
-            status: 'error',
+            status: CpSatStatus.Error,
             message,
           }
         }

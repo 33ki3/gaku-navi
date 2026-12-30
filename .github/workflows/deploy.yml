@@ -3,15 +3,17 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '*.md'
-      - '.github/**'
-      - '.vscode/**'
-      - 'LICENSE'
-      - 'src/__tests__/**'
-      - 'tests/**'
-      - 'verification/**'
-      - 'scripts/**'
+    paths:
+      - '**'
+      - '!*.md'
+      - '!.github/**'
+      - '!.vscode/**'
+      - '!LICENSE'
+      - '!src/__tests__/**'
+      - '!tests/**'
+      - '!verification/**'
+      - '!scripts/**'
+      - 'scripts/buildWasm.mjs'
   workflow_dispatch:
 
 permissions:
@@ -31,6 +33,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - uses: ./.github/actions/wasm-setup
       - run: npm run build
         env:
           VITE_GA_ID: ${{ secrets.VITE_GA_ID }}

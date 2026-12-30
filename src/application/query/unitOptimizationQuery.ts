@@ -13,22 +13,15 @@ import type {
 } from '../../types/calculation'
 import type { UnitResult } from '../../types/unit'
 import { createOptimizeInput } from '../../utils/calculationSnapshot'
-import { runUnitOptimizer } from '../unitOptimizerRunner'
+import { createUnitOptimizerWorkerSlot, runUnitOptimizer } from '../unitOptimizerRunner'
 import {
   type CalculationQueryExecutionState,
   type CalculationQueryFactoryOptions,
   type CalculationQueryRunOptions,
   type CalculationQueryStatus,
+  type CalculationVariant,
   createCalculationQuery,
 } from './calculationQuery'
-
-/** 最適編成比較の1条件 */
-export interface UnitOptimizationVariant {
-  /** 結果へ表示する任意のラベル */
-  label?: string
-  /** 基準条件へ適用する一時差分 */
-  patch: CalculationVariantPatch
-}
 
 /** 最適編成の比較条件ごとの結果 */
 interface UnitOptimizationVariantResult {
@@ -90,7 +83,7 @@ interface UnitOptimizationQuery {
    * @returns 最適編成条件の比較結果
    */
   compare(
-    variants: readonly UnitOptimizationVariant[],
+    variants: readonly CalculationVariant[],
     options?: UnitOptimizationQueryRunOptions,
   ): Promise<UnitOptimizationComparisonResult>
 }
@@ -116,7 +109,7 @@ export function createUnitOptimizationQuery(
    * @returns 最適編成条件の比較結果
    */
   const compare = async (
-    variants: readonly UnitOptimizationVariant[],
+    variants: readonly CalculationVariant[],
     runOptions: UnitOptimizationQueryRunOptions = {},
   ): Promise<UnitOptimizationComparisonResult> => {
     // 計算開始時点の状態を確認し、すでに変更された条件では探索を始めない
@@ -125,44 +118,52 @@ export function createUnitOptimizationQuery(
     if (initialState.status !== ApplicationOperationStatus.Complete) return emptyResult
 
     const results: UnitOptimizationVariantResult[] = []
-    for (const [index, variant] of variants.entries()) {
-      // 各条件の開始前にも確認し、比較中の設定変更を古い結果として扱う
-      const stateBeforeVariant = calculationQuery.getState(runOptions)
-      if (stateBeforeVariant.status !== ApplicationOperationStatus.Complete)
-        return createComparisonResult(stateBeforeVariant, [])
+    // 同じ問い合わせで比較が並行しても、Workerは比較ごとに独立させる
+    const workerSlot = variants.length > 1 ? createUnitOptimizerWorkerSlot() : undefined
+    try {
+      for (const [index, variant] of variants.entries()) {
+        // 各条件の開始前にも確認し、比較中の設定変更を古い結果として扱う
+        const stateBeforeVariant = calculationQuery.getState(runOptions)
+        if (stateBeforeVariant.status !== ApplicationOperationStatus.Complete)
+          return createComparisonResult(stateBeforeVariant, [])
 
-      // 前の条件を引き継がず、同じ基準条件から比較用の条件を作る
-      const variantSnapshot = calculationQuery.applyVariant(variant.patch)
-      if (variantSnapshot === null) {
-        results.push({ index, label: variant.label, valid: false, error: DomainIssueCode.InvalidVariant })
-        continue
+        // 前の条件を引き継がず、同じ基準条件から比較用の条件を作る
+        const variantSnapshot = calculationQuery.applyVariant(variant.patch)
+        if (variantSnapshot === null) {
+          results.push({ index, label: variant.label, valid: false, error: DomainIssueCode.InvalidVariant })
+          continue
+        }
+
+        // 重い探索を共通処理へ渡し、画面表示と外部操作で同じ計算結果を使う
+        const runResult = await runUnitOptimizer({
+          workerSlot,
+          input: createOptimizeInput(variantSnapshot),
+          signal: runOptions.signal,
+          onProgress: (done, total) => runOptions.onProgress?.(index, done, total),
+          onBetter: (result) => runOptions.onBetter?.(index, result),
+        })
+        if (runResult.status !== ApplicationOperationStatus.Complete) {
+          const state = calculationQuery.getState(runOptions)
+          return createComparisonResult(
+            state,
+            [],
+            state.status === ApplicationOperationStatus.Complete ? ApplicationOperationStatus.Aborted : undefined,
+          )
+        }
+
+        // 探索中に画面の設定が変わっていないことを確認してから結果を残す
+        const stateAfterVariant = calculationQuery.getState(runOptions)
+        if (stateAfterVariant.status !== ApplicationOperationStatus.Complete)
+          return createComparisonResult(stateAfterVariant, [])
+        results.push({ index, label: variant.label, valid: true, result: runResult.result, snapshot: variantSnapshot })
       }
 
-      // 重い探索を共通処理へ渡し、画面表示と外部操作で同じ計算結果を使う
-      const runResult = await runUnitOptimizer({
-        input: createOptimizeInput(variantSnapshot),
-        signal: runOptions.signal,
-        onProgress: (done, total) => runOptions.onProgress?.(index, done, total),
-        onBetter: (result) => runOptions.onBetter?.(index, result),
-      })
-      if (runResult.status !== ApplicationOperationStatus.Complete) {
-        const state = calculationQuery.getState(runOptions)
-        return createComparisonResult(
-          state,
-          [],
-          state.status === ApplicationOperationStatus.Complete ? ApplicationOperationStatus.Aborted : undefined,
-        )
-      }
-
-      // 探索中に画面の設定が変わっていないことを確認してから結果を残す
-      const stateAfterVariant = calculationQuery.getState(runOptions)
-      if (stateAfterVariant.status !== ApplicationOperationStatus.Complete)
-        return createComparisonResult(stateAfterVariant, [])
-      results.push({ index, label: variant.label, valid: true, result: runResult.result, snapshot: variantSnapshot })
+      // 全条件の終了後にも確認し、最後の探索中に入った変更を見落とさない
+      return createComparisonResult(calculationQuery.getState(runOptions), results)
+    } finally {
+      // 設定変更や中断で比較を途中終了した場合も、待機中のWorkerを残さない
+      workerSlot?.dispose()
     }
-
-    // 全条件の終了後にも確認し、最後の探索中に入った変更を見落とさない
-    return createComparisonResult(calculationQuery.getState(runOptions), results)
   }
 
   return {

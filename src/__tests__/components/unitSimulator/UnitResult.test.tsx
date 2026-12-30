@@ -7,7 +7,7 @@ import * as data from '../../../data'
 import type { SupportCard } from '../../../types/card'
 import * as enums from '../../../types/enums'
 import { createDefaultSettings, normalizeScoreSettingsDerived } from '../../../utils/scoreSettings'
-import { evaluateManualUnit } from '../../../utils/unitSimulator'
+import { runManualUnitWasm } from '../../../utils/unitOptimizer/unitOptimizerWasm'
 
 const cards: SupportCard[] = [0, 1].map((index) => ({
   ...data.AllCards[0],
@@ -57,7 +57,7 @@ describe('UnitResult', () => {
       paramBonusPercent: { vocal: 5, dance: 0, visual: 0 },
       paramCapOverride,
     }
-    const result = evaluateManualUnit({
+    const result = runManualUnitWasm({
       settings,
       scoreSettings,
       allCards: cards,

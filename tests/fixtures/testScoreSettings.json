@@ -182,8 +182,7 @@
         "vocal": 300,
         "dance": 300,
         "visual": 300
-      },
-      "exhaustiveCandidateLimit": 30
+      }
     }
   }
 }

@@ -32,13 +32,9 @@ import type {
   TriggerKeyType,
 } from './enums'
 
-/**
- * サポートカード1枚分の情報
- *
- * cards.jsonから読み込み、一覧・計算画面で共有する
- */
-export interface SupportCard {
-  /** サポート名（例: "いめーじとれーにんぐ"） */
+/** カードマスタの省略可能な項目を補う前の1枚分。アシストだけは対象パラメータの指定が必要 */
+export interface SupportCardDefinition {
+  /** サポート名 */
   name: string
   /** レアリティ（例: "ssr", "sr", "r"） */
   rarity: RarityType
@@ -47,7 +43,7 @@ export interface SupportCard {
   /** パラメータタイプ（例: "vocal", "dance", "visual", "assist"） */
   type: CardType
   /** 実際に上昇するパラメータ（AssistでもVo/Da/Viのいずれか。例: "vocal"） */
-  parameter_type: ParameterType
+  parameter_type?: ParameterType
   /** 入手方法（例: "gacha", "event", "season_limited"） */
   source: SourceType
   /**
@@ -60,13 +56,22 @@ export interface SupportCard {
   source_detail?: string
   /** 登場日（例: "2024/05/16"） */
   release_date: string
-  /** サポートアビリティ一覧 */
+  /** 枠順に並べたアビリティ。共通設定と異なる値だけを個別に指定する */
+  abilities: AbilityDefinition[]
+  /** 解放順に並べたイベント */
+  events: Partial<SupportEvent>[]
+  /** 獲得するPアイテム */
+  p_item?: PItem | null
+  /** 獲得するスキルカード */
+  skill_card?: SkillCardInfo | null
+}
+
+/** 復元後のサポートカード。表示・計算・ユーザー定義サポートでは必須項目を省略しない */
+export interface SupportCard extends SupportCardDefinition {
+  parameter_type: ParameterType
   abilities: Ability[]
-  /** サポートイベント一覧 */
   events: SupportEvent[]
-  /** 獲得Pアイテム情報（Pアイテムがない場合は null） */
   p_item: PItem | null
-  /** 獲得スキルカード情報（イベントでスキルカードを提供する場合） */
   skill_card: SkillCardInfo | null
 }
 
@@ -80,6 +85,11 @@ export interface CardCustomData {
 
 /** サポート名から回数調整データを探す表 */
 export type CardCountCustom = Record<string, CardCustomData>
+
+/** マスタ上はアビリティ名だけで定義でき、個別の指定が共通設定に優先する */
+export interface AbilityDefinition extends Partial<Ability> {
+  name_key: AbilityNameKeyType
+}
 
 /** サポートアビリティ */
 export interface Ability {
@@ -126,7 +136,7 @@ export interface SupportEvent {
 }
 
 /** Pアイテムのパラメータ上昇効果（構造化済み） */
-interface PItemBoost {
+export interface PItemBoost {
   /** トリガーキー（例: "vitality_card_acquire"） */
   trigger_key: TriggerKeyType
   /** パラメータタイプ（例: "vocal"） */

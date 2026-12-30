@@ -27,15 +27,23 @@ export function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+// 値の変わらない列挙定数ごとに、検証用の集合を一度だけ作る
+const enumValueSets = new WeakMap<EnumValueMap, ReadonlySet<unknown>>()
+
 /**
  * 値が enum 相当の定数に含まれるか判定する
  *
  * @param value - 判定する値
- * @param enumValues - 比較対象の enum 相当定数
+ * @param enumValues - 値を変更しない enum 相当定数。同じ参照の検証には前回の集合を使う
  * @returns enum に定義された値なら true
  */
 export function isEnumValue<T extends EnumValueMap>(value: unknown, enumValues: T): value is T[keyof T] {
-  return Object.values(enumValues).some((candidate) => candidate === value)
+  let values = enumValueSets.get(enumValues)
+  if (!values) {
+    values = new Set(Object.values(enumValues))
+    enumValueSets.set(enumValues, values)
+  }
+  return values.has(value) && !Number.isNaN(value)
 }
 
 /**

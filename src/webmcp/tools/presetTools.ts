@@ -8,7 +8,7 @@ import { validateScoreSettingsForCalculation } from '../../utils/calculationSnap
 import { type ScorePreset, loadPresets } from '../../utils/presetHelpers'
 import * as webMcpConstant from '../constants'
 import type { WebMcpPreparation, WebMcpToolFactoryContext } from '../context'
-import { createCommandToolError } from '../context'
+import { createCommandToolError, withOptionalDetails } from '../context'
 import { createScoreSettings } from '../results'
 import { readOnlyAnnotations, updateAnnotations } from '../schemas'
 import {
@@ -206,12 +206,14 @@ function preparePresetLoad(context: WebMcpToolFactoryContext, input: Record<stri
  *
  * @param context - 保存エラーとUndoを扱うWebMCP操作情報
  * @param prepared - 読み込み対象と適用値
+ * @param includeDetails - 適用した点数設定を返すか
  * @param options - 中断通知
  * @returns 適用結果またはWebMCPエラー
  */
 async function savePresetLoad(
   context: WebMcpToolFactoryContext,
   prepared: PreparedPresetLoad,
+  includeDetails: boolean,
   options: WebMcpToolExecuteOptions | undefined,
 ) {
   const result = await prepared.command.patch({ scoreSettings: prepared.settings }, { signal: options?.signal })
@@ -227,7 +229,7 @@ async function savePresetLoad(
   return {
     applied: true,
     presetName: prepared.presetName,
-    settings: createScoreSettings(result.value.scoreSettings),
+    ...(includeDetails && { settings: createScoreSettings(result.value.scoreSettings) }),
     revision: result.revision,
   }
 }
@@ -341,22 +343,29 @@ function createPresetResult(preset: ReturnType<typeof loadPresets>[number]) {
  */
 export function createPresetTools(context: WebMcpToolFactoryContext): WebMcpToolDefinition[] {
   return [
-    {
+    withOptionalDetails({
       name: WebMcpToolName.GetScorePresets,
       title: i18n.t('webmcp.tools.get_score_presets.title'),
       description: i18n.t('webmcp.tools.get_score_presets.description'),
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: { [WebMcpSchemaField.Name]: { type: 'string', minLength: 1 } },
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations,
-      execute: () => {
+      execute: (input, includeDetails) => {
         // 一覧取得は保存ヘルパーの検証済みデータを読み取るだけで、状態を変更しない
         const presets = context.getRuntime().applicationCommands?.presets?.getSnapshot().value ?? loadPresets()
-        return { count: presets.length, presets: presets.map(createPresetResult) }
+        if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) {
+          return context.createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.name_required'))
+        }
+        const selected = input.name === undefined ? presets : presets.filter(({ name }) => name === input.name)
+        return {
+          count: selected.length,
+          presets: selected.map((preset) => (includeDetails ? createPresetResult(preset) : { name: preset.name })),
+        }
       },
-    },
+    }),
     {
       name: WebMcpToolName.UpsertScorePreset,
       title: i18n.t('webmcp.tools.upsert_score_preset.title'),
@@ -364,8 +373,8 @@ export function createPresetTools(context: WebMcpToolFactoryContext): WebMcpTool
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Name]: { type: 'string', description: i18n.t('webmcp.schema.preset_name') },
-          [WebMcpSchemaField.Overwrite]: { type: 'boolean', description: i18n.t('webmcp.schema.preset_overwrite') },
+          [WebMcpSchemaField.Name]: { type: 'string' },
+          [WebMcpSchemaField.Overwrite]: { type: 'boolean' },
         },
         required: [WebMcpSchemaField.Name],
         additionalProperties: false,
@@ -380,7 +389,7 @@ export function createPresetTools(context: WebMcpToolFactoryContext): WebMcpTool
         return savePresetUpsert(context, preparation.prepared, input, options)
       },
     },
-    {
+    withOptionalDetails({
       name: WebMcpToolName.LoadScorePreset,
       title: i18n.t('webmcp.tools.load_score_preset.title'),
       description: i18n.t('webmcp.tools.load_score_preset.description'),
@@ -391,15 +400,15 @@ export function createPresetTools(context: WebMcpToolFactoryContext): WebMcpTool
         additionalProperties: false,
       },
       annotations: updateAnnotations,
-      execute: async (input, options) => {
+      execute: async (input, includeDetails, options) => {
         // 保存済みプリセットを検証してから現在の点数設定へ渡す
         if (context.isExecutionAborted(options))
           return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.preset_load_aborted'))
         const preparation = preparePresetLoad(context, input)
         if (!preparation.ok) return preparation.error
-        return savePresetLoad(context, preparation.prepared, options)
+        return savePresetLoad(context, preparation.prepared, includeDetails, options)
       },
-    },
+    }),
     {
       name: WebMcpToolName.PreviewDeleteScorePreset,
       title: i18n.t('webmcp.tools.preview_delete_score_preset.title'),
@@ -451,7 +460,7 @@ export function createPresetTools(context: WebMcpToolFactoryContext): WebMcpTool
         properties: {
           [WebMcpSchemaField.Name]: { type: 'string' },
           [WebMcpSchemaField.PreviewToken]: { type: 'string' },
-          [WebMcpSchemaField.Confirmation]: { const: true, description: i18n.t('webmcp.schema.delete_confirmation') },
+          [WebMcpSchemaField.Confirmation]: { const: true },
         },
         required: [WebMcpSchemaField.Name, WebMcpSchemaField.PreviewToken, WebMcpSchemaField.Confirmation],
         additionalProperties: false,

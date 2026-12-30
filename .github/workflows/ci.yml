@@ -32,6 +32,7 @@ jobs:
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-node-22-${{ hashFiles('package-lock.json') }}
+      - uses: ./.github/actions/wasm-setup
 
   node-checks:
     name: Node checks
@@ -42,6 +43,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rust-src-dir: rust/unit-optimizer-wasm
+          cache-shared-key: unit-optimizer-wasm
+      - uses: ./.github/actions/wasm-setup
       - uses: actions/cache/restore@v6
         with:
           path: node_modules
@@ -115,6 +121,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: ./.github/actions/wasm-setup
       - uses: actions/cache/restore@v6
         with:
           path: node_modules

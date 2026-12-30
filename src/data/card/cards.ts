@@ -1,27 +1,11 @@
-/**
- * アプリ全体で使うサポートカード一覧
- *
- * 起動時に外部データを読み込み、アプリで使うサポートカード配列へ変換する
- * アビリティの凸別値は読み込み時に共通設定から補完し、カードごとの重複を避ける
- */
-
+/** サポートカードのマスタを読み込み、各画面で使う一覧を初期化する */
 import type { SupportCard } from '../../types/card'
 import { resolveAbilityValues } from '../../utils/abilityValueResolver'
+import { restoreCardDefinitions } from './cardAsset'
 
-/** 外部から読み込んだカードデータを補正し、アプリで使う一覧へ変換する */
+/** 開発時も本番もカードごとの配列を受け取り、凸別値を含む計算用データにする */
 export function inflateCards(rawCards: unknown): SupportCard[] {
-  if (!Array.isArray(rawCards)) {
-    throw new Error('Card data must be an array')
-  }
-
-  const cards = rawCards as SupportCard[]
-  return cards.map((card) => ({
-    ...card,
-    abilities: card.abilities.map((ability, index) => ({
-      ...ability,
-      values: resolveAbilityValues(card, ability, index),
-    })),
-  }))
+  return restoreCardDefinitions(rawCards, resolveAbilityValues)
 }
 
 /**

@@ -5,16 +5,18 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../utils/unitSimulator', () => ({
-  exhaustiveOptimizeAsync: vi.fn(),
+vi.mock(import('../../utils/unitOptimizer/unitOptimizerWasm'), async (original) => ({
+  ...(await original()),
+  runUnitOptimizerWasm: vi.fn(),
 }))
 
 import { runOptimizerAsync } from '../../application/unitOptimizerRunner'
 import * as enums from '../../types/enums'
+import type { OptimizeInput } from '../../types/unitOptimizer'
 import type { UnitOptimizerWorkerResponseMessage } from '../../types/unitOptimizerWorker'
 import { UnitOptimizerWorkerMessageType } from '../../types/unitOptimizerWorker'
-import type { OptimizeInput } from '../../utils/unitSimulator'
-import { exhaustiveOptimizeAsync } from '../../utils/unitSimulator'
+import { runUnitOptimizerWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
+import { encodeWasmMessage } from '../../utils/wasm/wasmProtocol'
 
 // テスト用最適化入力を作成する
 function makeInput(): OptimizeInput {
@@ -39,7 +41,6 @@ function makeInput(): OptimizeInput {
       selectedCards: [],
       excludedCardNames: [],
       initialParams: { vocal: 0, dance: 0, visual: 0 },
-      exhaustiveCandidateLimit: 10,
     },
     scoreSettings: {
       name: 'test',
@@ -96,12 +97,12 @@ function createWorkerConstructor(workerInstance: MockWorker): typeof Worker {
 }
 
 describe('runOptimizerAsync', () => {
-  const mockedExhaustive = vi.mocked(exhaustiveOptimizeAsync)
+  const mockedWasmOptimizer = vi.mocked(runUnitOptimizerWasm)
   let originalWorker: typeof Worker | undefined
 
   beforeEach(() => {
     originalWorker = globalThis.Worker
-    mockedExhaustive.mockReset()
+    mockedWasmOptimizer.mockReset()
   })
 
   afterEach(() => {
@@ -113,10 +114,10 @@ describe('runOptimizerAsync', () => {
     vi.restoreAllMocks()
   })
 
-  it('Worker 未対応環境では main thread 実行にフォールバックする', async () => {
+  it('Worker 未対応環境では Rust/WASM の main thread 実行にフォールバックする', async () => {
     // バックグラウンド計算を無効化して、画面側で実行する経路を通す
     Reflect.deleteProperty(globalThis, 'Worker')
-    mockedExhaustive.mockResolvedValueOnce(null)
+    mockedWasmOptimizer.mockResolvedValueOnce(null)
 
     const onDone = vi.fn()
     const worker = runOptimizerAsync({
@@ -131,14 +132,14 @@ describe('runOptimizerAsync', () => {
     // 非同期処理の後続処理が終わるまで待つ
     await Promise.resolve()
 
-    expect(mockedExhaustive).toHaveBeenCalledTimes(1)
+    expect(mockedWasmOptimizer).toHaveBeenCalledTimes(1)
     expect(onDone).toHaveBeenCalledWith(null)
   })
 
-  it('main thread 実行でキャンセル済みかつ null 結果なら onDone を呼ばない', async () => {
+  it('Rust/WASM の main thread 実行でキャンセル済みなら onDone を呼ばない', async () => {
     // キャンセル済み状態を固定して onDone 抑止を確認する
     Reflect.deleteProperty(globalThis, 'Worker')
-    mockedExhaustive.mockResolvedValueOnce(null)
+    mockedWasmOptimizer.mockResolvedValueOnce(null)
 
     const onDone = vi.fn()
     runOptimizerAsync({
@@ -151,7 +152,7 @@ describe('runOptimizerAsync', () => {
 
     await Promise.resolve()
 
-    expect(mockedExhaustive).toHaveBeenCalledTimes(1)
+    expect(mockedWasmOptimizer).toHaveBeenCalledTimes(1)
     expect(onDone).not.toHaveBeenCalled()
   })
 
@@ -201,18 +202,20 @@ describe('runOptimizerAsync', () => {
     // 完了通知でバックグラウンド計算の終了と完了通知が行われる
     workerInstance.emitMessage({
       type: UnitOptimizerWorkerMessageType.Done,
-      payload: { result: null },
+      payload: {
+        output: encodeWasmMessage({
+          result: null,
+          stats: { evaluatedCombos: 0, visitedNodes: 0, prunedNodes: 0, rentalBranchesVisited: 0, complete: true },
+        }),
+      },
     })
     expect(workerInstance.terminate).toHaveBeenCalledTimes(1)
     expect(onDone).toHaveBeenCalledWith(null)
   })
 
-  it('Worker が Error を返した場合は main thread へフォールバックする', async () => {
-    // バックグラウンド計算側の失敗時に画面側へ切り替わることを確認する
+  it('Workerから計算エラーを受け取った場合は同じ計算を画面側で繰り返さない', () => {
     const workerInstance = new MockWorker()
     vi.stubGlobal('Worker', createWorkerConstructor(workerInstance))
-
-    mockedExhaustive.mockResolvedValueOnce(null)
 
     const onDone = vi.fn()
     runOptimizerAsync({
@@ -228,10 +231,8 @@ describe('runOptimizerAsync', () => {
       payload: { message: 'failed' },
     })
 
-    await Promise.resolve()
-
     expect(workerInstance.terminate).toHaveBeenCalledTimes(1)
-    expect(mockedExhaustive).toHaveBeenCalledTimes(1)
+    expect(mockedWasmOptimizer).not.toHaveBeenCalled()
     expect(onDone).toHaveBeenCalledWith(null)
   })
 })

@@ -31,6 +31,7 @@ export function ScenarioDifficultySection({ settings, onSettingsChange }: Scenar
   const { t } = useTranslation()
 
   const difficultyOptions = data.getDifficultyOptionList(settings.scenario)
+  const enabledDifficulties = data.SupportedScoreDifficulties[settings.scenario]
 
   return (
     <div className="mt-2 space-y-3">
@@ -39,7 +40,7 @@ export function ScenarioDifficultySection({ settings, onSettingsChange }: Scenar
         <label className={constant.FORM_SECTION_LABEL}>
           {t('ui.settings.scenario')}
           {/* 一部シナリオが未対応のため注記を表示する。 */}
-          {data.ScenarioOptionList.some((o) => o.value === enums.ScenarioType.Nia) && (
+          {data.ScenarioOptionList.some((o) => !data.SupportedScoreDifficulties[o.value]) && (
             <span className="text-[9px] font-normal text-slate-400">{t('ui.settings.partially_unsupported')}</span>
           )}
         </label>
@@ -67,7 +68,7 @@ export function ScenarioDifficultySection({ settings, onSettingsChange }: Scenar
               }}
               activeClass={constant.BTN_TOGGLE_ACTIVE}
               inactiveClass={constant.BTN_TOGGLE_INACTIVE}
-              disabled={opt.value === enums.ScenarioType.Nia}
+              disabled={!data.SupportedScoreDifficulties[opt.value]}
               size={ButtonSizeType.Lg}
             >
               {t(opt.label)}
@@ -81,7 +82,7 @@ export function ScenarioDifficultySection({ settings, onSettingsChange }: Scenar
         <div>
           <label className={constant.FORM_SECTION_LABEL}>
             {t('ui.settings.difficulty')}
-            {difficultyOptions.some((o) => o.value !== enums.DifficultyType.Legend) && (
+            {difficultyOptions.some((o) => !enabledDifficulties?.includes(o.value)) && (
               <span className="text-[9px] font-normal text-slate-400">{t('ui.settings.partially_unsupported')}</span>
             )}
           </label>
@@ -100,7 +101,7 @@ export function ScenarioDifficultySection({ settings, onSettingsChange }: Scenar
                 }
                 activeClass={constant.BTN_TOGGLE_ACTIVE}
                 inactiveClass={constant.BTN_TOGGLE_INACTIVE}
-                disabled={opt.value !== enums.DifficultyType.Legend}
+                disabled={!enabledDifficulties?.includes(opt.value)}
                 size={ButtonSizeType.Md}
               >
                 {t(opt.label)}

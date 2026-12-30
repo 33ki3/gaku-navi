@@ -6,14 +6,26 @@
 import type { ImportPreview as ApplicationImportPreview } from '../application/command/importCommand'
 import * as constant from '../constant'
 import type { ExportKey } from '../data/ui'
+import i18n from '../i18n'
 import type { DomainIssue } from '../types/application'
 import { DomainIssueCode } from '../types/application'
 import type { SupportCard } from '../types/card'
 import { prepareImportText } from '../utils/exportImport'
 import type { ScorePreset } from '../utils/presetHelpers'
 import { isRecord } from '../utils/valueValidation'
-import type { WebMcpErrorCodeType, WebMcpPendingOperationType, WebMcpRuntime, WebMcpToolExecuteOptions } from './types'
-import { WebMcpErrorCode, WebMcpPendingOperation } from './types'
+import type {
+  WebMcpDetailToolDefinition,
+  WebMcpErrorCodeType,
+  WebMcpPendingOperationType,
+  WebMcpRuntime,
+  WebMcpToolExecuteOptions,
+} from './types'
+import { WebMcpErrorCode, WebMcpPendingOperation, WebMcpSchemaField, type WebMcpToolDefinition } from './types'
+
+/** 同期の読み取りは画面の入力を参照し、保存や非同期比較では従来どおり複製を使う */
+export function readCalculationInput(runtime: WebMcpRuntime) {
+  return runtime.getCalculationInput?.() ?? runtime.getCalculationSnapshot()
+}
 
 /** ツール実行時に返す入力エラーの形式 */
 export interface WebMcpToolError {
@@ -199,4 +211,22 @@ export async function waitForStateCondition(condition: () => boolean): Promise<b
     if (condition()) return true
   }
   return condition()
+}
+
+/** 詳細指定は通常の入力から分離し、設定・比較条件や保存データには渡さない */
+export function withOptionalDetails(tool: WebMcpDetailToolDefinition): WebMcpToolDefinition {
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...tool.inputSchema.properties, [WebMcpSchemaField.IncludeDetails]: { type: 'boolean' } },
+    },
+    execute: (raw, options) => {
+      if (!isRecord(raw) || (raw.includeDetails !== undefined && typeof raw.includeDetails !== 'boolean')) {
+        return createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.invalid_details'))
+      }
+      const { includeDetails, ...input } = raw
+      return tool.execute(input, includeDetails === true, options)
+    },
+  }
 }

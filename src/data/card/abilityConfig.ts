@@ -1,28 +1,31 @@
 /**
- * アビリティ名から、表示・計算に必要な項目を決める設定
+ * アビリティ種別から計算属性を導出する設定
  *
- * ユーザー定義カードのフォームでアビリティ種別を選択したとき、
- * 発動条件やパラメータ上昇の扱いを自動で補うために使う
+ * cards.json の省略項目と、ユーザー定義カードのフォームで使う
  */
-import { AbilityNameKeyType, ParameterType, TriggerKeyType } from '../../types/enums'
+import { type AbilityDerivedFlagType, AbilityNameKeyType, ParameterType, TriggerKeyType } from '../../types/enums'
 
-/** アビリティの自動導出設定 */
-interface AbilityAutoConfig {
-  /** パラメータ種別に応じて発動条件を選ぶか */
-  needsParameterType: boolean
-  /** パラメータ補正なしで使う発動条件 */
-  baseTriggerKey: TriggerKeyType
-  /** 割合として扱う設定を自動で付けるか */
-  isPercentage?: boolean
-  /** パラメータボーナスとして扱う設定を自動で付けるか */
-  isParameterBonus?: boolean
-  /** 初期パラメータとして扱う設定を自動で付けるか */
-  isInitialStat?: boolean
-  /** イベント上昇として扱う設定を自動で付けるか */
-  isEventBoost?: boolean
-  /** 通常の点数計算から外す設定を自動で付けるか */
-  skipCalculation?: boolean
-}
+type AbilityFlags = Partial<Record<AbilityDerivedFlagType, boolean>>
+type AbilityAutoConfig = Readonly<AbilityFlags & { trigger_key: TriggerKeyType }>
+
+/**
+ * アビリティ単体の対象パラメータを持たない種類。
+ *
+ * それ以外はカードの parameter_type を対象として扱う。
+ */
+export const ABILITY_WITHOUT_PARAMETER_TYPE: ReadonlySet<AbilityNameKeyType> = new Set([
+  AbilityNameKeyType.InitialPp,
+  AbilityNameKeyType.SupportRate,
+  AbilityNameKeyType.EventBoost,
+  AbilityNameKeyType.LessonPpBoost,
+  AbilityNameKeyType.Discount,
+  AbilityNameKeyType.EventPpBoost,
+  AbilityNameKeyType.MaxHp,
+  AbilityNameKeyType.SpLessonHpAll,
+  AbilityNameKeyType.ExamHp,
+  AbilityNameKeyType.EventRecoveryBoost,
+  AbilityNameKeyType.ActivitySupplyGiftHp,
+])
 
 /** 基本の発動条件とパラメータ種別から、実際に使う発動条件を探す表 */
 export const PARAM_TRIGGER_MAP: Partial<Record<TriggerKeyType, Record<ParameterType, TriggerKeyType>>> = {
@@ -67,97 +70,77 @@ export const PARAM_TRIGGER_MAP: Partial<Record<TriggerKeyType, Record<ParameterT
     [ParameterType.Visual]: TriggerKeyType.ViSpLessonPp,
   },
 }
-export const ABILITY_CONFIG: Partial<Record<AbilityNameKeyType, AbilityAutoConfig>> = {
+
+// 名前から決まらない発動条件と、該当する能力にだけ付けるフラグを定義する
+const overrides: Partial<Record<AbilityNameKeyType, AbilityAutoConfig>> = {
   // パラメータ特化型は、得意パラメータに応じて発動条件が変わる
   [AbilityNameKeyType.ParameterBonus]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.ParameterBonus,
-    isPercentage: true,
-    isParameterBonus: true,
+    trigger_key: TriggerKeyType.ParameterBonus,
+    is_percentage: true,
+    is_parameter_bonus: true,
   },
   [AbilityNameKeyType.InitialStat]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.InitialStat,
-    isInitialStat: true,
-  },
-  [AbilityNameKeyType.LessonEnd]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.LessonEnd,
-  },
-  [AbilityNameKeyType.NormalLessonEnd]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.NormalLessonEnd,
-  },
-  [AbilityNameKeyType.SpLessonEnd]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.SpLessonEnd,
-  },
-  [AbilityNameKeyType.SpLessonRate]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.SpLessonRate,
-  },
-  [AbilityNameKeyType.SpLessonHp]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.SpLessonHp,
+    trigger_key: TriggerKeyType.InitialStat,
+    is_initial_stat: true,
   },
   [AbilityNameKeyType.SpLessonPp]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.SpLessonPp,
-    isPercentage: true,
-  },
-  [AbilityNameKeyType.BasicCardChange]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.BasicCardChange,
-  },
-  [AbilityNameKeyType.Exam15]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.Exam15,
-  },
-  [AbilityNameKeyType.CustomizeCount]: {
-    needsParameterType: true,
-    baseTriggerKey: TriggerKeyType.CustomizeCount,
+    trigger_key: TriggerKeyType.SpLessonPp,
+    is_percentage: true,
   },
   // パラメータ種別がないアビリティは、名前と同じ発動条件を使う
   [AbilityNameKeyType.EventBoost]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.EventBoost,
-    isPercentage: true,
-    isEventBoost: true,
+    trigger_key: TriggerKeyType.EventBoost,
+    is_percentage: true,
+    is_event_boost: true,
   },
   [AbilityNameKeyType.SupportRate]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.SupportRate,
-    isPercentage: true,
-    skipCalculation: true,
+    trigger_key: TriggerKeyType.SupportRate,
+    is_percentage: true,
+    skip_calculation: true,
   },
   [AbilityNameKeyType.InitialPp]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.InitialPp,
-    skipCalculation: true,
+    trigger_key: TriggerKeyType.InitialPp,
+    skip_calculation: true,
   },
   // アビリティ名と、登録・計算に使う発動条件名が異なるもの
   [AbilityNameKeyType.ActivitySupplyGiftHp]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.ActivitySupplyGift,
+    trigger_key: TriggerKeyType.ActivitySupplyGift,
   },
   [AbilityNameKeyType.Discount]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.Nothing,
+    trigger_key: TriggerKeyType.Nothing,
   },
   [AbilityNameKeyType.EventPpBoost]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.Nothing,
+    trigger_key: TriggerKeyType.Nothing,
   },
   [AbilityNameKeyType.EventRecoveryBoost]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.Nothing,
+    trigger_key: TriggerKeyType.Nothing,
   },
   [AbilityNameKeyType.LessonPpBoost]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.Nothing,
+    trigger_key: TriggerKeyType.Nothing,
   },
   [AbilityNameKeyType.SpLessonRateAllHigh]: {
-    needsParameterType: false,
-    baseTriggerKey: TriggerKeyType.SpLessonRateAll,
+    trigger_key: TriggerKeyType.SpLessonRateAll,
   },
+}
+
+/** 名前と発動条件のIDが共通の項目を補い、カード復元・追加フォーム・入力検証で同じ値を使う */
+export const ABILITY_CONFIG: ReadonlyMap<string, AbilityAutoConfig> = new Map<string, AbilityAutoConfig>([
+  ...Object.values(TriggerKeyType).map((trigger_key) => [trigger_key, { trigger_key }] as const),
+  ...Object.entries(overrides),
+])
+
+/** カードマスタ専用の表示・採点指定。ユーザー定義サポートの保存済みフラグには追加しない */
+export const MASTER_ABILITY_FLAGS: Partial<Record<AbilityNameKeyType, AbilityFlags>> = {
+  [AbilityNameKeyType.SpLessonRate]: { is_percentage: true, skip_calculation: true },
+  [AbilityNameKeyType.SpLessonHp]: { skip_calculation: true },
+  [AbilityNameKeyType.SpLessonPp]: { skip_calculation: true },
+  [AbilityNameKeyType.MaxHp]: { skip_calculation: true },
+  [AbilityNameKeyType.SpLessonHpAll]: { skip_calculation: true },
+  [AbilityNameKeyType.ExamHp]: { skip_calculation: true },
+  [AbilityNameKeyType.SpLessonRateAll]: { is_percentage: true, skip_calculation: true },
+  [AbilityNameKeyType.ActivitySupplyGiftHp]: { skip_calculation: true },
+  [AbilityNameKeyType.Discount]: { skip_calculation: true },
+  [AbilityNameKeyType.EventRecoveryBoost]: { skip_calculation: true },
+  [AbilityNameKeyType.LessonPpBoost]: { is_percentage: true, skip_calculation: true },
+  [AbilityNameKeyType.SpLessonRateAllHigh]: { is_percentage: true, skip_calculation: true },
 }

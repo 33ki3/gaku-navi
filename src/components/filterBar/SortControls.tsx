@@ -49,7 +49,7 @@ export default function SortControls({
   const { t } = useTranslation()
 
   // アクティブなフィルター条件の数を計算する
-  const activeFilterCount = getActiveFilterCount(filters)
+  const activeFilterCount = getActiveFilterCount(filters.draftState)
 
   // ヘッダーボタンのスタイル
   const inactiveStyle = uiData.getFilterButtonStyle(enums.FilterButtonCategory.Inactive)

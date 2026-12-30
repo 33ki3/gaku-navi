@@ -245,8 +245,15 @@ const entries: AbilityKeywordEntry[] = [
 /** キーワード→エントリのルックアップマップ */
 export const AbilityKeywordMap = new Map<AbilityKeywordType, AbilityKeywordEntry>(entries.map((e) => [e.id, e]))
 
-/** アビリティキーワード一覧（表示順でソート済み） */
-export const AbilityKeywordList: AbilityKeywordType[] = entries.map((e) => e.id)
+// 一覧バッジとWebMCPの検索で同じ対応を使う。1つのトリガーが複数の分類に属してもすべて残す
+export const AbilityKeywordsByTrigger = new Map<TriggerKeyType, AbilityKeywordEntry[]>()
+for (const entry of entries) {
+  for (const trigger of entry.triggers) {
+    const group = AbilityKeywordsByTrigger.get(trigger)
+    if (group) group.push(entry)
+    else AbilityKeywordsByTrigger.set(trigger, [entry])
+  }
+}
 
 /** パラメータ系カテゴリに属するキーワード一覧 */
 export const AbilityParamKeywords: AbilityKeywordType[] = entries.filter((e) => e.isParamCategory).map((e) => e.id)

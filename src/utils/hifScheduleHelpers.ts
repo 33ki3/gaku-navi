@@ -5,9 +5,8 @@
  * `t` を引数として受け取ることで i18n キーの翻訳も扱える。
  */
 import type { TFunction } from 'i18next'
-import type { ScheduleWeekData } from '../data'
-import * as data from '../data'
-import { HIF_EXAM_LABEL_KEYS } from '../data'
+import type { ScheduleWeekData } from '../data/score'
+import * as data from '../data/score'
 import { HIF_LESSON_PAIR_MAP } from '../data/score/hifScheduleMaster'
 import type { ParameterValues } from '../types/card'
 import * as enums from '../types/enums'
@@ -133,7 +132,7 @@ export function filterByStage<T extends { stage?: enums.HifStage }>(items: T[], 
  * @returns 翻訳済みラベル文字列
  */
 export function getHifFixedLabel(t: TFunction, week: ScheduleWeekData, examIndex: number): string {
-  if (examIndex >= 0 && examIndex <= 2) return t(HIF_EXAM_LABEL_KEYS[examIndex])
+  if (examIndex >= 0 && examIndex <= 2) return t(data.HIF_EXAM_LABEL_KEYS[examIndex])
   if (week.weekLabel) return t(week.weekLabel)
   return t(week.activities[0].label)
 }

@@ -1,11 +1,10 @@
 /**
  * WebMCPへ公開する入力形式と操作注釈
  *
- * 入力形式は翻訳の準備前にも読み込まれるため、説明文はツール登録時に作る
+ * 入力項目の制約を定義し、使い方の説明は各ツールの説明文にまとめる
  */
 import * as constant from '../constant'
 import * as data from '../data'
-import i18n from '../i18n'
 import * as enums from '../types/enums'
 import * as webMcpConstant from './constants'
 import * as webMcp from './types'
@@ -34,43 +33,33 @@ export const updateAnnotations = {
   consequentialHint: true,
 }
 
-/** Vo・Da・Viの数値を受け付ける共通schema。比較条件と保存更新で共有する */
-const parameterValuesSchema = {
-  /** JSON Schemaとしてオブジェクトを表す */
-  type: 'object',
-  /** Vo・Da・Viの各項目と制約 */
-  properties: {
-    /** ボーカル値 */
-    [enums.ParameterType.Vocal]: { type: 'integer', minimum: 0 },
-    /** ダンス値 */
-    [enums.ParameterType.Dance]: { type: 'integer', minimum: 0 },
-    /** ビジュアル値 */
-    [enums.ParameterType.Visual]: { type: 'integer', minimum: 0 },
+const parameterKeys = Object.values(enums.ParameterType)
+
+/** 全キーを必須にして同数を上限にすることで、Vo・Da・Viだけに共通の数値制約を適用する */
+function parameterSchema(range: { maximum?: number; multipleOf?: number } = {}) {
+  return {
+    type: 'object',
+    required: parameterKeys,
+    maxProperties: parameterKeys.length,
+    additionalProperties: { type: range.multipleOf === undefined ? 'integer' : 'number', minimum: 0, ...range },
+  }
+}
+
+/** ツールごとに、同じ制約を複数回送らずに入力のルートから参照する */
+export const scoreSchemaDefs = {
+  parameters: parameterSchema(),
+  counts: {
+    type: 'object',
+    additionalProperties: { type: 'integer', minimum: 0, maximum: constant.ACTION_COUNT_MAX },
   },
-  /** 必須とする項目 */
-  required: [enums.ParameterType.Vocal, enums.ParameterType.Dance, enums.ParameterType.Visual],
-  /** 定義していない項目を受け付けない */
-  additionalProperties: false,
 }
-
-/** アクション識別子ごとの回数を受け付けるschema。キーの有効性は実行時に確認する */
-const actionCountValuesSchema = {
-  /** JSON Schemaとしてオブジェクトを表す */
-  type: 'object',
-  /** アクション識別子ごとの回数。キーの有効性は実行時に確認する */
-  additionalProperties: { type: 'integer', minimum: 0, maximum: constant.ACTION_COUNT_MAX },
+export const calculationSchemaDefs = {
+  ...scoreSchemaDefs,
+  unitCount: parameterSchema({ maximum: constant.UNIT_SIZE }),
 }
-
-/**
- * 点数設定フォームにあるアクションIDごとの回数を受け付けるschema
- * 識別子は実行時に確認する
- */
-const scoreActionCountValuesSchema = {
-  /** JSON Schemaとしてオブジェクトを表す */
-  type: 'object',
-  /** 点数設定フォームに表示されるアクション識別子ごとの回数 */
-  additionalProperties: { type: 'integer', minimum: 0, maximum: constant.ACTION_COUNT_MAX },
-}
+const parameterValuesRef = { $ref: '#/$defs/parameters' }
+const actionCountRef = { $ref: '#/$defs/counts' }
+const unitCountRef = { $ref: '#/$defs/unitCount' }
 
 /**
  * 活動IDごとの選択値を受け付けるschema
@@ -81,9 +70,12 @@ const scheduleSelectionsSchema = {
   type: 'object',
   /** 活動IDごとの選択値 */
   additionalProperties: { type: 'string' },
-  get description() {
-    return i18n.t('webmcp.schema.schedule_selections')
-  },
+}
+
+export const scoreScenarioSchema = { type: 'string', enum: Object.keys(data.SupportedScoreDifficulties) }
+export const scoreDifficultySchema = {
+  type: 'string',
+  enum: [...new Set(Object.values(data.SupportedScoreDifficulties).flat())],
 }
 
 /**
@@ -96,18 +88,13 @@ const scoreSettingsPatchSchema = {
   /** 点数設定で変更できる項目と制約 */
   properties: {
     /** シナリオ */
-    [webMcp.WebMcpSchemaField.Scenario]: { type: 'string', enum: Object.values(enums.ScenarioType) },
+    [webMcp.WebMcpSchemaField.Scenario]: scoreScenarioSchema,
     /** 難易度 */
-    [webMcp.WebMcpSchemaField.Difficulty]: { type: 'string', enum: Object.values(enums.DifficultyType) },
+    [webMcp.WebMcpSchemaField.Difficulty]: scoreDifficultySchema,
     /** シナリオ開始時のパラメータボーナス */
-    [webMcp.WebMcpSchemaField.ParameterBonusBase]: parameterValuesSchema,
+    [webMcp.WebMcpSchemaField.ParameterBonusBase]: parameterValuesRef,
     /** アクション識別子ごとの点数設定回数 */
-    [webMcp.WebMcpSchemaField.ActionCounts]: {
-      ...scoreActionCountValuesSchema,
-      get description() {
-        return i18n.t('webmcp.schema.action_counts')
-      },
-    },
+    [webMcp.WebMcpSchemaField.ActionCounts]: actionCountRef,
     /** 活動IDごとの選択値 */
     [webMcp.WebMcpSchemaField.ScheduleSelections]: scheduleSelectionsSchema,
     /** 活動の上限を点数計算へ反映するか */
@@ -121,13 +108,13 @@ const scoreSettingsPatchSchema = {
     /** カスタム計算モードを使うか */
     [webMcp.WebMcpSchemaField.UseCustomMode]: { type: 'boolean' },
     /** カスタムモードのパラメータボーナス行 */
-    [webMcp.WebMcpSchemaField.CustomParamBonusRows]: { type: 'array', items: parameterValuesSchema },
+    [webMcp.WebMcpSchemaField.CustomParamBonusRows]: { type: 'array', items: parameterValuesRef },
     /** カスタムモードのクラスボーナス */
-    [webMcp.WebMcpSchemaField.CustomClassBonus]: parameterValuesSchema,
+    [webMcp.WebMcpSchemaField.CustomClassBonus]: parameterValuesRef,
     /** カスタムモードの非ボーナス獲得値 */
-    [webMcp.WebMcpSchemaField.CustomNonBonusGain]: parameterValuesSchema,
+    [webMcp.WebMcpSchemaField.CustomNonBonusGain]: parameterValuesRef,
     /** HIF試験のパラメータ配分 */
-    [webMcp.WebMcpSchemaField.HifExamRatios]: { type: 'array', minItems: 3, maxItems: 3, items: parameterValuesSchema },
+    [webMcp.WebMcpSchemaField.HifExamRatios]: { type: 'array', minItems: 3, maxItems: 3, items: parameterValuesRef },
     /** HIFレッスンでサブパラメータを分割するか */
     [webMcp.WebMcpSchemaField.HifLessonSplitSub]: { type: 'boolean' },
   },
@@ -152,54 +139,16 @@ const unitSettingsPatchSchema = {
       items: { type: 'string', enum: Object.values(enums.CardType) },
     },
     /** タイプごとのSP条件 */
-    [webMcp.WebMcpSchemaField.SpConstraint]: {
-      ...parameterValuesSchema,
-      /** パラメータ種別ごとのSP条件 */
-      properties: Object.fromEntries(
-        Object.values(enums.ParameterType).map((parameterType) => [
-          parameterType,
-          { type: 'integer', minimum: 0, maximum: constant.SP_TOTAL_MAX },
-        ]),
-      ),
-    },
+    [webMcp.WebMcpSchemaField.SpConstraint]: unitCountRef,
     /** タイプごとの最小枚数 */
-    [webMcp.WebMcpSchemaField.TypeCountMin]: {
-      ...parameterValuesSchema,
-      /** パラメータ種別ごとの最小枚数 */
-      properties: Object.fromEntries(
-        Object.values(enums.ParameterType).map((parameterType) => [
-          parameterType,
-          { type: 'integer', minimum: 0, maximum: constant.UNIT_SIZE },
-        ]),
-      ),
-    },
+    [webMcp.WebMcpSchemaField.TypeCountMin]: unitCountRef,
     /** タイプごとの最大枚数 */
-    [webMcp.WebMcpSchemaField.TypeCountMax]: {
-      ...parameterValuesSchema,
-      /** パラメータ種別ごとの最大枚数 */
-      properties: Object.fromEntries(
-        Object.values(enums.ParameterType).map((parameterType) => [
-          parameterType,
-          { type: 'integer', minimum: 0, maximum: constant.UNIT_SIZE },
-        ]),
-      ),
-    },
+    [webMcp.WebMcpSchemaField.TypeCountMax]: unitCountRef,
     /** タイプごとのパラメータボーナス率 */
-    [webMcp.WebMcpSchemaField.ParamBonusPercent]: {
-      ...parameterValuesSchema,
-      /** パラメータ種別ごとのボーナス率 */
-      properties: Object.fromEntries(
-        Object.values(enums.ParameterType).map((parameterType) => [
-          parameterType,
-          {
-            type: 'number',
-            minimum: 0,
-            maximum: constant.PARAMETER_BONUS_PERCENT_MAX,
-            multipleOf: constant.PARAMETER_BONUS_PERCENT_STEP,
-          },
-        ]),
-      ),
-    },
+    [webMcp.WebMcpSchemaField.ParamBonusPercent]: parameterSchema({
+      maximum: constant.PARAMETER_BONUS_PERCENT_MAX,
+      multipleOf: constant.PARAMETER_BONUS_PERCENT_STEP,
+    }),
     /** 選択中のレンタルカード名。固定一覧に含まれる場合は最適化でも固定する */
     [webMcp.WebMcpSchemaField.RentalCardName]: { type: ['string', 'null'] },
     /** 編成へ固定するカード名 */
@@ -222,16 +171,7 @@ const unitSettingsPatchSchema = {
       uniqueItems: true,
     },
     /** 初期パラメータ */
-    [webMcp.WebMcpSchemaField.InitialParams]: {
-      ...parameterValuesSchema,
-      /** パラメータ種別ごとの初期値 */
-      properties: Object.fromEntries(
-        Object.values(enums.ParameterType).map((parameterType) => [
-          parameterType,
-          { type: 'integer', minimum: 0, maximum: constant.INITIAL_PARAMETER_MAX },
-        ]),
-      ),
-    },
+    [webMcp.WebMcpSchemaField.InitialParams]: parameterSchema({ maximum: constant.INITIAL_PARAMETER_MAX }),
     /** パラメータ上限の上書き値。nullなら上書きを解除する */
     [webMcp.WebMcpSchemaField.ParamCapOverride]: {
       type: ['integer', 'null'],
@@ -246,15 +186,6 @@ const unitSettingsPatchSchema = {
     [webMcp.WebMcpSchemaField.ExcludeContestPItems]: { type: 'boolean' },
     /** カード除外設定を無視するか */
     [webMcp.WebMcpSchemaField.IgnoreCardExclusions]: { type: 'boolean' },
-    /** 探索候補数の上限 */
-    [webMcp.WebMcpSchemaField.ExhaustiveCandidateLimit]: {
-      /** 整数値だけを受け付ける */
-      type: 'integer',
-      /** 候補数の下限 */
-      minimum: constant.CANDIDATE_LIMIT_MIN,
-      /** 候補数の上限 */
-      maximum: constant.CANDIDATE_LIMIT_MAX,
-    },
   },
   /** 定義していない項目を受け付けない */
   additionalProperties: false,
@@ -267,9 +198,9 @@ const cardCustomSchema = {
   /** カード内で調整できる回数項目 */
   properties: {
     /** カード自身が提供するアクション識別子ごとの回数調整 */
-    [webMcp.WebMcpSchemaField.SelfTrigger]: actionCountValuesSchema,
+    [webMcp.WebMcpSchemaField.SelfTrigger]: actionCountRef,
     /** Pアイテムが提供するアクション識別子ごとの回数調整 */
-    [webMcp.WebMcpSchemaField.PItemCount]: actionCountValuesSchema,
+    [webMcp.WebMcpSchemaField.PItemCount]: actionCountRef,
   },
   /** 定義していない項目を受け付けない */
   additionalProperties: false,
@@ -280,9 +211,6 @@ const cardUncapAllSchema = {
   /** 凸数を数値として受け付ける */
   type: 'number',
   enum: Object.values(enums.UncapType),
-  get description() {
-    return i18n.t('webmcp.schema.card_uncap_all')
-  },
 }
 
 /** カード名ごとに適用する凸数 */
@@ -291,9 +219,6 @@ const cardUncapsSchema = {
   type: 'object',
   /** カード名ごとの凸数 */
   additionalProperties: { type: 'number', enum: Object.values(enums.UncapType) },
-  get description() {
-    return i18n.t('webmcp.schema.card_uncaps')
-  },
 }
 
 /** カード名ごとの回数調整 */
@@ -302,9 +227,6 @@ const cardCountCustomSchema = {
   type: 'object',
   /** カード名ごとの回数調整項目 */
   additionalProperties: cardCustomSchema,
-  get description() {
-    return i18n.t('webmcp.schema.card_count_custom')
-  },
 }
 
 /**
@@ -340,16 +262,8 @@ export const calculationVariantPatchSchema = {
   type: 'object',
   /** 最適編成比較で変更できる項目と制約 */
   properties: {
-    /** 点数計算条件の差分 */
-    [webMcp.WebMcpSchemaField.ScoreSettings]: scoreSettingsPatchSchema,
-    /** 最適編成条件の差分 */
+    ...supportCardComparisonPatchSchema.properties,
     [webMcp.WebMcpSchemaField.UnitSettings]: unitSettingsPatchSchema,
-    /** 全カードへ一律に適用する凸数 */
-    [webMcp.WebMcpSchemaField.CardUncapAll]: cardUncapAllSchema,
-    /** カード名ごとに適用する凸数 */
-    [webMcp.WebMcpSchemaField.CardUncaps]: cardUncapsSchema,
-    /** カード名ごとの回数調整 */
-    [webMcp.WebMcpSchemaField.CardCountCustom]: cardCountCustomSchema,
   },
   /** 定義していない項目を受け付けない */
   additionalProperties: false,
@@ -361,6 +275,7 @@ export const calculationVariantPatchSchema = {
  * 回数調整を明示的に削除する操作も差分として受け付ける
  */
 export const calculationUpdateSchema = {
+  $defs: calculationSchemaDefs,
   /** JSON Schemaとしてオブジェクトを表す */
   type: 'object',
   /** 保存更新で変更できる項目と制約 */
@@ -370,9 +285,6 @@ export const calculationUpdateSchema = {
     [webMcp.WebMcpSchemaField.ClearCardCountCustom]: {
       type: 'array',
       items: { type: 'string' },
-      get description() {
-        return i18n.t('webmcp.schema.clear_card_count_custom')
-      },
     },
   },
   /** 定義していない項目を受け付けない */
@@ -435,9 +347,6 @@ export const filterStatePatchSchema = {
     /** trueなら既定状態へ戻してから同じ入力内のほかの変更を適用する */
     [webMcp.WebMcpSchemaField.ClearFilters]: {
       type: 'boolean',
-      get description() {
-        return i18n.t('webmcp.schema.clear_filters')
-      },
     },
   },
   /** 定義していない項目を受け付けない */
@@ -459,6 +368,15 @@ export const appPreferencesPatchSchema = {
   additionalProperties: false,
 }
 
+/** ページの開始位置は共通で、一覧検索と保存状態の取得で件数の上限だけが異なる */
+const pageOffset = { type: 'integer', minimum: 0, maximum: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET }
+const pageLimit = (maximum: number) => ({ type: 'integer', minimum: 1, maximum })
+
+export const searchPageProperties = {
+  [webMcp.WebMcpSchemaField.Limit]: pageLimit(webMcpConstant.WEB_MCP_MAX_SEARCH_LIMIT),
+  [webMcp.WebMcpSchemaField.Offset]: pageOffset,
+}
+
 /** 現在状態取得で受け付けるセクションとページ指定の入力形式 */
 export const currentAppStateSchema = {
   /** JSON Schemaとしてオブジェクトを表す */
@@ -478,48 +396,14 @@ export const currentAppStateSchema = {
       type: 'object',
       /** カード一覧のページ指定 */
       properties: {
-        /** 先頭から読み飛ばす件数 */
-        [webMcp.WebMcpSchemaField.Offset]: {
-          type: 'integer',
-          minimum: 0,
-          maximum: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET,
-          default: 0,
-        },
-        /** 取得する件数 */
-        [webMcp.WebMcpSchemaField.Limit]: {
-          type: 'integer',
-          minimum: 1,
-          maximum: webMcpConstant.WEB_MCP_MAX_PAGE_LIMIT,
-          default: webMcpConstant.WEB_MCP_DEFAULT_PAGE_LIMIT,
-        },
+        [webMcp.WebMcpSchemaField.Offset]: pageOffset,
+        [webMcp.WebMcpSchemaField.Limit]: pageLimit(webMcpConstant.WEB_MCP_MAX_PAGE_LIMIT),
       },
       /** 定義していない項目を受け付けない */
       additionalProperties: false,
     },
     /** ユーザー追加サポート一覧の取得範囲 */
-    [webMcp.WebMcpSchemaField.UserSupports]: {
-      /** JSON Schemaとしてオブジェクトを表す */
-      type: 'object',
-      /** ユーザー追加サポート一覧のページ指定 */
-      properties: {
-        /** 先頭から読み飛ばす件数 */
-        [webMcp.WebMcpSchemaField.Offset]: {
-          type: 'integer',
-          minimum: 0,
-          maximum: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET,
-          default: 0,
-        },
-        /** 取得する件数 */
-        [webMcp.WebMcpSchemaField.Limit]: {
-          type: 'integer',
-          minimum: 1,
-          maximum: webMcpConstant.WEB_MCP_MAX_PAGE_LIMIT,
-          default: webMcpConstant.WEB_MCP_DEFAULT_PAGE_LIMIT,
-        },
-      },
-      /** 定義していない項目を受け付けない */
-      additionalProperties: false,
-    },
+    [webMcp.WebMcpSchemaField.UserSupports]: { $ref: `#/properties/${webMcp.WebMcpSchemaField.CardMap}` },
   },
   /** 定義していない項目を受け付けない */
   additionalProperties: false,
@@ -529,9 +413,6 @@ export const currentAppStateSchema = {
 export const supportCardInputSchema = {
   /** JSON Schemaとしてオブジェクトを表す */
   type: 'object',
-  get description() {
-    return i18n.t('webmcp.schema.support_card_input')
-  },
   /** ユーザー定義サポートで受け付ける項目と制約 */
   properties: {
     /** サポートカード名 */
@@ -567,9 +448,9 @@ export const supportCardInputSchema = {
     /** イベント2〜3件 */
     [enums.SupportCardFieldKeyType.Events]: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'object' } },
     /** Pアイテム。未設定ならnull */
-    [enums.SupportCardFieldKeyType.PItem]: { anyOf: [{ type: 'object' }, { type: 'null' }] },
+    [enums.SupportCardFieldKeyType.PItem]: { type: ['object', 'null'] },
     /** スキルカード。未設定ならnull */
-    [enums.SupportCardFieldKeyType.SkillCard]: { anyOf: [{ type: 'object' }, { type: 'null' }] },
+    [enums.SupportCardFieldKeyType.SkillCard]: { type: ['object', 'null'] },
   },
   /** 必須とするユーザー定義サポート項目 */
   required: [
@@ -595,10 +476,6 @@ export const selectedExportKeysSchema = {
   type: 'array',
   /** エクスポート対象にする保存キー */
   items: { type: 'string', enum: [...data.EXPORT_KEYS] },
-  /** エクスポート対象キーの入力説明を現在の言語で返す */
-  get description() {
-    return i18n.t('webmcp.schema.selected_export_keys')
-  },
 }
 
 /** 読み取り対象を選ぶ共通schema。省略時は画面の選択アイドルを使う */
@@ -612,15 +489,17 @@ export const achievementReadSchema = {
   additionalProperties: false,
 }
 
+const trackerProgress = {
+  /** 更新する回数項目の識別子。存在はcommandで確認する */
+  [webMcp.WebMcpSchemaField.TrackerId]: { type: 'string', minLength: 1 },
+  /** 更新後の整数値。各操作の範囲制約に従う */
+  [webMcp.WebMcpSchemaField.Value]: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+}
+
 /** 対象ごとに許可する更新項目。schemaと実行時のキー検証で共用する */
 export const achievementActionProperties = {
   /** プロデュース全体のアチーブメントの累計値を更新する */
-  [webMcp.AchievementUpdateAction.Production]: {
-    /** 更新する回数項目の識別子。存在はcommandで確認する */
-    [webMcp.WebMcpSchemaField.TrackerId]: { type: 'string', minLength: 1 },
-    /** 更新後の整数値。各操作の範囲制約に従う */
-    [webMcp.WebMcpSchemaField.Value]: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-  },
+  [webMcp.AchievementUpdateAction.Production]: trackerProgress,
   /** アイドル固有の条件を他の条件と連動させず更新する */
   [webMcp.AchievementUpdateAction.Idol]: {
     /** 更新対象のアイドル。対象指定は必須 */
@@ -677,12 +556,7 @@ export const achievementActionProperties = {
     [webMcp.WebMcpSchemaField.Completed]: { type: 'boolean' },
   },
   /** 初星課題・P課題・パネルの累計達成数を更新する */
-  [webMcp.AchievementUpdateAction.OtherTask]: {
-    /** 更新する回数項目の識別子。存在はcommandで確認する */
-    [webMcp.WebMcpSchemaField.TrackerId]: { type: 'string', minLength: 1 },
-    /** 更新後の整数値。各操作の範囲制約に従う */
-    [webMcp.WebMcpSchemaField.Value]: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-  },
+  [webMcp.AchievementUpdateAction.OtherTask]: trackerProgress,
   /** 試験結果ごとの回数を記録し、基準報酬との差額を補正する */
   [webMcp.AchievementUpdateAction.ProductionReward]: {
     /** 基準の50EXPと異なる試験結果の識別子 */
@@ -710,21 +584,29 @@ export const achievementActionProperties = {
   },
 }
 
-/** 各更新は単一対象で、revisionが指定された場合は古い状態への上書きを拒否する */
+/**
+ * 操作種別と任意の版指定は共通で検証する。各分岐ではその操作に必要な項目だけを許可し、
+ * 更新項目が一致するプロデュースと課題は同じ分岐にまとめる。
+ */
 export const achievementUpdateSchema = {
   type: 'object',
-  oneOf: Object.entries(achievementActionProperties).map(([action, properties]) => ({
-    type: 'object',
-    properties: {
-      /** 更新対象を切り替える操作種別。この候補では値を固定する */
-      [webMcp.WebMcpSchemaField.Action]: { type: 'string', const: action },
-      /** 読み取った記録の版。指定時は別操作による変更後の上書きを拒否する */
-      [webMcp.WebMcpSchemaField.ExpectedRevision]: { type: 'string', minLength: 1 },
-      ...properties,
-    },
-    /** 操作種別と対象操作の入力項目をすべて必須とする */
-    required: [webMcp.WebMcpSchemaField.Action, ...Object.keys(properties)],
-    /** 定義していない入力項目を拒否する */
-    additionalProperties: false,
-  })),
+  properties: {
+    [webMcp.WebMcpSchemaField.Action]: { type: 'string' },
+    [webMcp.WebMcpSchemaField.ExpectedRevision]: { type: 'string', minLength: 1 },
+  },
+  required: [webMcp.WebMcpSchemaField.Action],
+  oneOf: Object.entries(achievementActionProperties)
+    .filter(([action]) => action !== webMcp.AchievementUpdateAction.OtherTask)
+    .map(([action, properties]) => ({
+      properties: {
+        [webMcp.WebMcpSchemaField.Action]:
+          action === webMcp.AchievementUpdateAction.Production
+            ? { enum: [action, webMcp.AchievementUpdateAction.OtherTask] }
+            : { const: action },
+        [webMcp.WebMcpSchemaField.ExpectedRevision]: true,
+        ...properties,
+      },
+      required: Object.keys(properties),
+      additionalProperties: false,
+    })),
 }

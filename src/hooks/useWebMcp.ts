@@ -1,6 +1,7 @@
 /** アプリ全体のWebMCP登録を表示期間に接続し、実行時には最新のruntimeを参照する */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import i18n from '../i18n'
+import { beginWebMcpLoading, finishWebMcpLoading } from '../webmcp/readiness'
 import type { WebMcpRuntime } from '../webmcp/types'
 
 /**
@@ -36,23 +37,28 @@ export function useWebMcp(runtime: WebMcpRuntime): void {
   }, [])
 
   useEffect(() => {
-    // 登録ごとに中断情報を作る
-    // コード更新や画面破棄時にブラウザ側の登録も解除できるようにする
-    const controller = new AbortController()
-
-    // WebMCP対応APIを持つブラウザでだけ追加実装を読み込む
-    if (typeof document !== 'undefined' && document.modelContext) {
-      void import('../webmcp')
-        .then(({ registerWebMcpTools }) => {
-          // 古い読み込みが画面破棄やコード更新の後に完了しても、ツールを登録しない
-          if (!controller.signal.aborted) return registerWebMcpTools(() => runtimeRef.current, controller.signal)
-        })
-        .catch((error: unknown) => {
-          if (!controller.signal.aborted) console.warn(i18n.t('webmcp.messages.load_failed'), error)
-        })
+    // 非対応ブラウザではツール本体も中断用のオブジェクトも読み込まない
+    if (typeof document === 'undefined' || !document.modelContext) {
+      finishWebMcpLoading()
+      return
     }
+    beginWebMcpLoading()
+    const controller = new AbortController()
+    void import('../webmcp')
+      .then(({ registerWebMcpTools }) => {
+        if (!controller.signal.aborted) return registerWebMcpTools(() => runtimeRef.current, controller.signal)
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) console.warn(i18n.t('webmcp.messages.load_failed'), error)
+      })
+      .finally(() => {
+        // 中断済みの読み込みが後から完了しても、次の登録の待機は解除しない
+        if (!controller.signal.aborted) finishWebMcpLoading()
+      })
 
-    // 新しい定義を登録する前に、前のツールが残らないよう登録を無効化する
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      finishWebMcpLoading()
+    }
   }, [registrationVersion])
 }

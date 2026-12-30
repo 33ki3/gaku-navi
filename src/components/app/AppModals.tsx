@@ -12,7 +12,7 @@ import type { AppPreferences } from '../../types/app'
 import type { ScoreSettings, SupportCard } from '../../types/card'
 import type { UncapType } from '../../types/enums'
 import type { UnitSimulatorSettings } from '../../types/unit'
-import { createEmptyResult } from '../../utils/calculator/calculateCard'
+import { createEmptyResult } from '../../utils/calculator/emptyCardResult'
 import * as lazyModules from '../../utils/lazyModules'
 import { createPreloadedComponent } from '../../utils/preloadedComponent'
 import { ModalLoadingFallback } from '../ui/ModalLoadingFallback'
@@ -88,7 +88,7 @@ export function AppModals({
           <CardDetailModal
             card={selectedCard}
             uncap={state.scores.getCardUncap(selectedCard.name)}
-            scoreResult={state.scores.cardResults.get(selectedCard.name) ?? createEmptyResult(selectedCard)}
+            scoreResult={state.scores.getCardResult(selectedCard.name) ?? createEmptyResult(selectedCard)}
             calculateForCard={state.scores.calculateForCard}
             onClose={() => state.ui.setSelectedCard(null)}
             onUncapChange={onCardUncapChange}
@@ -103,7 +103,7 @@ export function AppModals({
         <Suspense fallback={<ModalLoadingFallback panelClassName={constant.MODAL_PANEL_SCORE} />}>
           <ScoreDetailModal
             card={scoreBreakdown.card}
-            result={state.scores.cardResults.get(scoreBreakdown.card.name) ?? createEmptyResult(scoreBreakdown.card)}
+            result={state.scores.getCardResult(scoreBreakdown.card.name) ?? createEmptyResult(scoreBreakdown.card)}
             countCustom={state.scores.countCustom.cardCountCustom[scoreBreakdown.card.name] ?? {}}
             onSelfTriggerChange={(actionId, count) =>
               state.scores.countCustom.setSelfTrigger(scoreBreakdown.card.name, actionId, count)

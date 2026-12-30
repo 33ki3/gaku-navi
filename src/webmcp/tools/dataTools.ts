@@ -5,7 +5,7 @@ import { exportUserData, getUserDataJson, prepareImportText } from '../../utils/
 import { createStorageSnapshot, restoreStorageSnapshot } from '../../utils/storageTransaction'
 import * as webMcpConstant from '../constants'
 import type { WebMcpToolFactoryContext } from '../context'
-import { createCommandToolError, storageEntriesMatch } from '../context'
+import { createCommandToolError, storageEntriesMatch, withOptionalDetails } from '../context'
 import { parseExportKeys } from '../input'
 import { readOnlyAnnotations, selectedExportKeysSchema, updateAnnotations } from '../schemas'
 import type { WebMcpToolExecuteOptions } from '../types'
@@ -93,7 +93,7 @@ async function executeApplyUserDataImport(
  */
 export function createDataTools(context: WebMcpToolFactoryContext): WebMcpToolDefinition[] {
   return [
-    {
+    withOptionalDetails({
       name: WebMcpToolName.GetUserDataExport,
       title: i18n.t('webmcp.tools.get_user_data_export.title'),
       description: i18n.t('webmcp.tools.get_user_data_export.description'),
@@ -103,15 +103,15 @@ export function createDataTools(context: WebMcpToolFactoryContext): WebMcpToolDe
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations,
-      execute: (input) => {
+      execute: (input, includeDetails) => {
         // 選択キーを検証してから、画面のデータ管理と同じJSON生成処理を呼び出す
         const selectedKeys = parseExportKeys(input.selectedKeys)
         if (selectedKeys === null)
           return context.createToolError(WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.selected_keys_invalid'))
         const json = getUserDataJson(new Date(), selectedKeys)
-        return { selectedKeys, json, bytes: new TextEncoder().encode(json).byteLength }
+        return { selectedKeys, bytes: new TextEncoder().encode(json).byteLength, ...(includeDetails && { json }) }
       },
-    },
+    }),
     {
       name: WebMcpToolName.DownloadUserDataExport,
       title: i18n.t('webmcp.tools.download_user_data_export.title'),
@@ -138,7 +138,7 @@ export function createDataTools(context: WebMcpToolFactoryContext): WebMcpToolDe
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.Json]: { type: 'string', description: i18n.t('webmcp.schema.import_json') },
+          [WebMcpSchemaField.Json]: { type: 'string' },
           [WebMcpSchemaField.SelectedKeys]: selectedExportKeysSchema,
         },
         required: [WebMcpSchemaField.Json],
@@ -204,7 +204,7 @@ export function createDataTools(context: WebMcpToolFactoryContext): WebMcpToolDe
         type: 'object',
         properties: {
           [WebMcpSchemaField.PreviewToken]: { type: 'string' },
-          [WebMcpSchemaField.Confirmation]: { const: true, description: i18n.t('webmcp.schema.import_confirmation') },
+          [WebMcpSchemaField.Confirmation]: { const: true },
         },
         required: [WebMcpSchemaField.PreviewToken, WebMcpSchemaField.Confirmation],
         additionalProperties: false,

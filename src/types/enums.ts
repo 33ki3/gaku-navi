@@ -753,6 +753,21 @@ export const UncapType = {
 } as const
 export type UncapType = (typeof UncapType)[keyof typeof UncapType]
 
+/** WASMの呼び出しでエラーが起きた処理を識別する名前 */
+export const WasmOperation = {
+  /** カードごとの単体点と提供アクションを一括で求める */
+  CardScoring: 'run_card_scoring_binary',
+  /** 一覧の合計点または指定カードの内訳を求める */
+  CardListScoring: 'run_card_list_binary',
+  /** 他のカードへ提供するアクションの回数を求める */
+  ProvidedActions: 'run_provided_actions_binary',
+  /** Pアイテムの発動回数と効果を求める */
+  PItemEffect: 'run_p_item_effect_binary',
+  /** 手動編成を採点するか、条件を満たす最適編成を探索する */
+  UnitOptimizer: 'run_full_unit_optimizer_binary',
+} as const
+export type WasmOperation = (typeof WasmOperation)[keyof typeof WasmOperation]
+
 /**
  * SP分類結果
  * サポートのSPレッスン種別を判定した結果を表す

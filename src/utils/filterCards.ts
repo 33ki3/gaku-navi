@@ -21,7 +21,7 @@ import type {
   UncapType,
 } from '../types/enums'
 import * as enums from '../types/enums'
-import { hasAbilityKeyword, hasSPAbility } from './cardQuery'
+import { hasSPAbility } from './cardQuery'
 
 /**
  * ソートのみに必要なパラメータ
@@ -77,103 +77,21 @@ interface FilterOnlyParams {
 }
 
 /**
- * サポートが指定されたイベント種別フィルターに一致するか判定する
- *
- * サポートが持つイベントのうち、1つでも指定された効果タイプに一致すればtrue。
- *
- * @param card - 判定対象のサポート
- * @param filter - チェックするイベントフィルター種別
- * @returns 一致したらtrue
+ * 選択した条件だけをあらかじめ2つのカテゴリに振り分ける。
+ * 同じカテゴリ内はどれか1つ、異なるカテゴリは両方に一致したカードを表示する。
+ * @param selected 選択中の絞り込み条件
+ * @param first 一方のカテゴリに含まれる条件
+ * @returns 1つ以上選択されているカテゴリごとの条件
  */
-function matchesEventFilter(card: SupportCard, filter: EventFilterType): boolean {
-  const effects = data.getEventFilterEffects(filter)
-  return card.events.some((e) => effects.includes(e.effect_type))
-}
-
-/** 除外状態フィルターに一致するか判定する。未選択なら全カードを通す。 */
-function matchesCardExclusionFilter(
-  isExcluded: boolean,
-  selectedFilters: ReadonlySet<CardExclusionFilterType>,
-): boolean {
-  if (selectedFilters.size === 0) return true
-  const cardFilter = isExcluded ? enums.CardExclusionFilterType.Excluded : enums.CardExclusionFilterType.NotExcluded
-  return selectedFilters.has(cardFilter)
-}
-
-/**
- * アビリティキーワードフィルターの判定（カテゴリ間AND・カテゴリ内OR）
- *
- * アビリティキーワードは2つのカテゴリに分かれている:
- * - パラメータ系（初期パラ、パラボなど）
- * - 効果系（それ以外のキーワード）
- *
- * 同じカテゴリ内で複数選択 → OR（どれか1つあればOK）
- * 異なるカテゴリで選択 → AND（両方のカテゴリで1つ以上マッチ必要）
- *
- * @param card - 判定対象のサポート
- * @param keywords - 選択されたキーワードのセット
- * @returns フィルター条件を満たしたらtrue
- */
-function matchesAbilityFilter(card: SupportCard, keywords: Set<AbilityKeywordType>): boolean {
-  if (keywords.size === 0) return true
-
-  // 選択されたキーワードをカテゴリ別に分ける
-  const paramSelected: AbilityKeywordType[] = []
-  const effectSelected: AbilityKeywordType[] = []
-  for (const kw of keywords) {
-    if (data.AbilityCategoryParam.has(kw)) paramSelected.push(kw)
-    else effectSelected.push(kw)
+function selectedGroups<T>(selected: Set<T>, first: ReadonlySet<T>): T[][] {
+  if (!selected.size) return []
+  const left: T[] = []
+  const right: T[] = []
+  for (const item of selected) {
+    const group = first.has(item) ? left : right
+    group.push(item)
   }
-
-  // パラメータ系カテゴリ: 選択されていれば、どれか1つでもマッチする必要がある
-  if (paramSelected.length > 0 && !paramSelected.some((kw) => hasAbilityKeyword(card, kw))) return false
-  // 効果系カテゴリ: 同様にOR判定
-  if (effectSelected.length > 0 && !effectSelected.some((kw) => hasAbilityKeyword(card, kw))) return false
-  return true
-}
-
-/**
- * イベント種別フィルターの判定（カテゴリ間AND・カテゴリ内OR）
- *
- * イベント種別も2つのカテゴリに分かれている:
- * - 獲得系（スキルカード、Pアイテム）
- * - 操作系（強化、チェンジ、削除など）
- *
- * 同じカテゴリ内 → OR、異なるカテゴリ → AND。
- *
- * @param card - 判定対象のサポート
- * @param filters - 選択されたイベントフィルターのセット
- * @returns フィルター条件を満たしたらtrue
- */
-function matchesEventTypeFilter(card: SupportCard, filters: Set<EventFilterType>): boolean {
-  if (filters.size === 0) return true
-
-  // 選択されたフィルターをカテゴリ別に分ける
-  const acquireSelected: EventFilterType[] = []
-  const modifySelected: EventFilterType[] = []
-  for (const ef of filters) {
-    if (data.EventCategoryAcquire.has(ef)) acquireSelected.push(ef)
-    else modifySelected.push(ef)
-  }
-
-  // 獲得系: 選択されていれば、どれか1つでもマッチする必要がある
-  if (acquireSelected.length > 0 && !acquireSelected.some((ef) => matchesEventFilter(card, ef))) return false
-  // 操作系: 同様にOR判定
-  if (modifySelected.length > 0 && !modifySelected.some((ef) => matchesEventFilter(card, ef))) return false
-  return true
-}
-
-/**
- * サポートの入手種別が選択フィルターに一致するか判定する。
- * 選択された入手種別のどれか1つでも一致すれば表示する（OR条件）。
- *
- * @param card - 判定対象のサポート
- * @param sources - 選択された入手種別のセット
- * @returns フィルター条件を満たしたらtrue
- */
-function matchesSourceFilter(card: SupportCard, sources: Set<SourceType>): boolean {
-  if (sources.size === 0) return true
-  return sources.has(card.source)
+  return [left, right].filter((group) => group.length > 0)
 }
 
 /**
@@ -189,51 +107,38 @@ function matchesSourceFilter(card: SupportCard, sources: Set<SourceType>): boole
 export function sortCards(cards: readonly SupportCard[], params: SortParams): SupportCard[] {
   const { sortMode, sortReverse, sortCardUncaps, cardScores } = params
 
-  const sorted = [...cards]
+  if (sortMode === enums.SortModeType.Date) {
+    // 日付順では点数も凸数も使わない。同日のカードだけレアリティで比較する
+    const sorted = [...cards].sort(
+      (a, b) =>
+        b.release_date.localeCompare(a.release_date) ||
+        data.getRarityEntry(b.rarity).order - data.getRarityEntry(a.rarity).order,
+    )
+    return sortReverse ? sorted.reverse() : sorted
+  }
 
+  // 比較のたびにマスタ、点数、所持状況を引き直さず、各カードの並べ替えに必要な値を一度だけ求める
+  const byScore = sortMode === enums.SortModeType.Score && cardScores.size > 0
+  const ranked = cards.map((card) => ({
+    card,
+    rarity: data.getRarityEntry(card.rarity).order,
+    uncap: sortCardUncaps[card.name] ?? constant.DEFAULT_UNCAP,
+    score: byScore ? cardScores.get(card.name)! : 0,
+  }))
   if (sortMode === enums.SortModeType.Uncap) {
-    // 凸数順: 凸数 降順 → レアリティ 降順 → リリース日 降順
-    sorted.sort((a, b) => {
-      const uncapA = sortCardUncaps[a.name] ?? constant.DEFAULT_UNCAP
-      const uncapB = sortCardUncaps[b.name] ?? constant.DEFAULT_UNCAP
-      if (uncapA !== uncapB) return uncapB - uncapA
-      const rarityCompare = data.getRarityEntry(b.rarity).order - data.getRarityEntry(a.rarity).order
-      if (rarityCompare !== 0) return rarityCompare
-      return b.release_date.localeCompare(a.release_date)
-    })
-  } else if (sortMode === enums.SortModeType.Score && cardScores.size > 0) {
-    // スコア順: スコア 降順 → レアリティ 降順 → 凸数 降順 → リリース日 降順
-    sorted.sort((a, b) => {
-      const scoreCompare = cardScores.get(b.name)! - cardScores.get(a.name)!
-      if (scoreCompare !== 0) return scoreCompare
-      const rarityCompare = data.getRarityEntry(b.rarity).order - data.getRarityEntry(a.rarity).order
-      if (rarityCompare !== 0) return rarityCompare
-      const uncapA = sortCardUncaps[a.name] ?? constant.DEFAULT_UNCAP
-      const uncapB = sortCardUncaps[b.name] ?? constant.DEFAULT_UNCAP
-      if (uncapA !== uncapB) return uncapB - uncapA
-      return b.release_date.localeCompare(a.release_date)
-    })
-  } else if (sortMode === enums.SortModeType.Date) {
-    // 日付順: 実装日 降順 → レアリティ 降順
-    sorted.sort((a, b) => {
-      const dateCompare = b.release_date.localeCompare(a.release_date)
-      if (dateCompare !== 0) return dateCompare
-      return data.getRarityEntry(b.rarity).order - data.getRarityEntry(a.rarity).order
-    })
+    ranked.sort(
+      (a, b) => b.uncap - a.uncap || b.rarity - a.rarity || b.card.release_date.localeCompare(a.card.release_date),
+    )
   } else {
-    // デフォルト（レアリティ順）: レアリティ 降順 → 凸数 降順 → リリース日 降順
-    sorted.sort((a, b) => {
-      const rarityCompare = data.getRarityEntry(b.rarity).order - data.getRarityEntry(a.rarity).order
-      if (rarityCompare !== 0) return rarityCompare
-      const uncapA = sortCardUncaps[a.name] ?? constant.DEFAULT_UNCAP
-      const uncapB = sortCardUncaps[b.name] ?? constant.DEFAULT_UNCAP
-      if (uncapA !== uncapB) return uncapB - uncapA
-      return b.release_date.localeCompare(a.release_date)
+    ranked.sort((a, b) => {
+      const score = b.score - a.score
+      if (score !== 0) return score
+      return b.rarity - a.rarity || b.uncap - a.uncap || b.card.release_date.localeCompare(a.card.release_date)
     })
   }
 
-  if (sortReverse) sorted.reverse()
-  return sorted
+  if (sortReverse) ranked.reverse()
+  return ranked.map((row) => row.card)
 }
 
 /**
@@ -265,12 +170,44 @@ export function filterSortedCards(sortedCards: readonly SupportCard[], params: F
     excludedCardNames,
   } = params
 
+  const term = searchTerm.toLowerCase()
+  const abilities = selectedGroups(selectedAbilityKeywords, data.AbilityCategoryParam).map(
+    (group) => new Set(group.flatMap((keyword) => data.AbilityKeywordMap.get(keyword)?.triggers ?? [])),
+  )
+  const events = selectedGroups(selectedEventFilters, data.EventCategoryAcquire).map(
+    (group) => new Set(group.flatMap(data.getEventFilterEffects)),
+  )
   return sortedCards.filter((card) => {
-    const isExcluded = excludedCardNames.has(card.name)
-    if (!matchesCardExclusionFilter(isExcluded, selectedCardExclusionFilters)) return false
+    if (selectedCardExclusionFilters.size) {
+      const exclusion = excludedCardNames.has(card.name)
+        ? enums.CardExclusionFilterType.Excluded
+        : enums.CardExclusionFilterType.NotExcluded
+      if (!selectedCardExclusionFilters.has(exclusion)) return false
+    }
 
-    // テキスト検索: サポート名・Pアイテム名・スキルカード名・イベント名のどれかに部分一致
-    const term = searchTerm.toLowerCase()
+    // 各絞り込み条件をチェック（セットが空＝未選択 → フィルターしない）
+    if (selectedRarities.size > 0 && !selectedRarities.has(card.rarity)) return false
+    if (selectedTypes.size > 0 && !selectedTypes.has(card.type)) return false
+    if (selectedPlans.size > 0 && !selectedPlans.has(card.plan)) return false
+    if (spOnly && !hasSPAbility(card)) return false
+    if (selectedSources.size > 0 && !selectedSources.has(card.source)) return false
+    if (selectedUncaps.size && !selectedUncaps.has(cardUncaps[card.name] ?? constant.DEFAULT_UNCAP)) return false
+
+    // 回数調整フィルター: 片方のみ選択時に絞り込む（両方 or 未選択は全件表示）
+    if (selectedCountCustom.size === 1) {
+      const isCustom = countCustomCardNames.has(card.name)
+      if (selectedCountCustom.has(enums.CountCustomFilter.Adjusted) && !isCustom) return false
+      if (selectedCountCustom.has(enums.CountCustomFilter.Unadjusted) && isCustom) return false
+    }
+
+    for (const group of abilities) {
+      if (!card.abilities.some((ability) => group.has(ability.trigger_key))) return false
+    }
+    for (const group of events) {
+      if (!card.events.some((event) => group.has(event.effect_type))) return false
+    }
+
+    // 文字列の比較は他の条件に一致したカードに限る
     if (
       term &&
       !card.name.toLowerCase().includes(term) &&
@@ -281,27 +218,6 @@ export function filterSortedCards(sortedCards: readonly SupportCard[], params: F
       return false
     }
 
-    // 各絞り込み条件をチェック（セットが空＝未選択 → フィルターしない）
-    if (selectedRarities.size > 0 && !selectedRarities.has(card.rarity)) return false
-    if (selectedTypes.size > 0 && !selectedTypes.has(card.type)) return false
-    if (selectedPlans.size > 0 && !selectedPlans.has(card.plan)) return false
-    if (spOnly && !hasSPAbility(card)) return false
-    if (!matchesAbilityFilter(card, selectedAbilityKeywords)) return false
-    if (!matchesEventTypeFilter(card, selectedEventFilters)) return false
-
-    // 入手種別フィルター: サポートの入手方法が選択に含まれているか
-    if (selectedSources.size > 0 && !matchesSourceFilter(card, selectedSources)) return false
-
-    // 回数調整フィルター: 片方のみ選択時に絞り込む（両方 or 未選択は全件表示）
-    if (selectedCountCustom.size === 1) {
-      const isCustom = countCustomCardNames.has(card.name)
-      if (selectedCountCustom.has(enums.CountCustomFilter.Adjusted) && !isCustom) return false
-      if (selectedCountCustom.has(enums.CountCustomFilter.Unadjusted) && isCustom) return false
-    }
-
-    // 凸数フィルター: サポートの現在の凸数が選択に含まれているか
-    const cardUncap = cardUncaps[card.name] ?? constant.DEFAULT_UNCAP
-    if (selectedUncaps.size > 0 && !selectedUncaps.has(cardUncap)) return false
     return true
   })
 }

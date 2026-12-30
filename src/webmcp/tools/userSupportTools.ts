@@ -7,7 +7,7 @@ import type { WebMcpPreparation, WebMcpToolFactoryContext } from '../context'
 import { createCommandToolError } from '../context'
 import { parseSearchLimit, parseSearchOffset, parseUserSupportCard } from '../input'
 import { createCardSummary, createPageInfo } from '../results'
-import { readOnlyAnnotations, supportCardInputSchema, updateAnnotations } from '../schemas'
+import { readOnlyAnnotations, searchPageProperties, supportCardInputSchema, updateAnnotations } from '../schemas'
 import {
   WebMcpErrorCode,
   WebMcpMutationOperation,
@@ -253,20 +253,7 @@ export function createUserSupportTools(context: WebMcpToolFactoryContext): WebMc
       description: i18n.t('webmcp.tools.get_user_support_cards.description'),
       inputSchema: {
         type: 'object',
-        properties: {
-          [WebMcpSchemaField.Limit]: {
-            type: 'integer',
-            minimum: 1,
-            maximum: webMcpConstant.WEB_MCP_MAX_SEARCH_LIMIT,
-            default: webMcpConstant.WEB_MCP_DEFAULT_SEARCH_LIMIT,
-          },
-          [WebMcpSchemaField.Offset]: {
-            type: 'integer',
-            minimum: 0,
-            maximum: webMcpConstant.WEB_MCP_MAX_PAGE_OFFSET,
-            default: 0,
-          },
-        },
+        properties: searchPageProperties,
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations,
@@ -295,7 +282,7 @@ export function createUserSupportTools(context: WebMcpToolFactoryContext): WebMc
       inputSchema: {
         type: 'object',
         properties: {
-          [WebMcpSchemaField.OldName]: { type: 'string', description: i18n.t('webmcp.schema.user_support_old_name') },
+          [WebMcpSchemaField.OldName]: { type: 'string' },
           [WebMcpSchemaField.Card]: supportCardInputSchema,
         },
         required: [WebMcpSchemaField.Card],
@@ -364,7 +351,7 @@ export function createUserSupportTools(context: WebMcpToolFactoryContext): WebMc
         properties: {
           [WebMcpSchemaField.CardName]: { type: 'string' },
           [WebMcpSchemaField.PreviewToken]: { type: 'string' },
-          [WebMcpSchemaField.Confirmation]: { const: true, description: i18n.t('webmcp.schema.delete_confirmation') },
+          [WebMcpSchemaField.Confirmation]: { const: true },
         },
         required: [WebMcpSchemaField.CardName, WebMcpSchemaField.PreviewToken, WebMcpSchemaField.Confirmation],
         additionalProperties: false,

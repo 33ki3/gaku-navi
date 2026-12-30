@@ -1,6 +1,4 @@
-/**
- * 最適編成のロック・SP・組み合わせ数キャッシュを小規模な独立fixtureで検証する
- */
+/** 最適編成のロックと属性・SPの複合制約を小規模なカード集合で検証する */
 import { describe, expect, it } from 'vitest'
 
 import * as constant from '../../../constant'
@@ -9,13 +7,7 @@ import * as enums from '../../../types/enums'
 import type { UnitSimulatorSettings } from '../../../types/unit'
 import type { OptimizeInput } from '../../../types/unitOptimizer'
 import { createDefaultSettings } from '../../../utils/scoreSettings'
-import {
-  createCandidateCard,
-  createRentalPool,
-  createSearchBranches,
-} from '../../../utils/unitOptimizer/candidatePreparation'
-import { countSpTypeConstrainedCombos, spTypeConstrainedCombos } from '../../../utils/unitOptimizer/combinatorics'
-import { exhaustiveOptimizeAsync } from '../../../utils/unitSimulator'
+import { runUnitOptimizerWasm } from '../../../utils/unitOptimizer/unitOptimizerWasm'
 
 /** サポートタイプから計算対象のパラメータを決める */
 function getParameterType(type: enums.CardType): enums.ParameterType {
@@ -181,6 +173,40 @@ function findBestFixtureLineup(
 }
 
 describe('最適編成の独立制約fixture', () => {
+  it('単体点の低いアシストも通常枠とレンタル枠の候補に含め、上限に届いていない属性を伸ばす', async () => {
+    // Voは1枚で上限に達するため、DaとViに加点するアシストを2枚ずつ選ぶと合計300点になる
+    const cards = [
+      ...Array.from({ length: 75 }, (_, i) => makeCard(`Vo${i}`, enums.CardType.Vocal, 100)),
+      ...[enums.CardType.Dance, enums.CardType.Visual].flatMap((type) =>
+        [1, 2].map((i) => ({ ...makeCard(`補助${type}${i}`, type, 50), type: enums.CardType.Assist })),
+      ),
+    ]
+    let branches = 0
+    const result = await runUnitOptimizerWasm(makeInput(cards, makeSettings({ paramCapOverride: 100 })), {
+      onStats: (stats) => (branches = stats.rentalBranchesVisited),
+    })
+    expect(branches).toBe(cards.length)
+    expect(result?.totalScore).toBe(300)
+    expect(result?.members.filter(({ card }) => card.type === enums.CardType.Assist)).toHaveLength(4)
+  })
+
+  it('単体点の低い全SP候補でも複数のSP条件を1枚で満たす最適編成に使える', async () => {
+    const types = [enums.CardType.Vocal, enums.CardType.Dance, enums.CardType.Visual]
+    const cards = [
+      ...Array.from({ length: 12 }, (_, i) => makeCard(`高得点${i}`, types[i % 3], 100)),
+      makeCard('Vo SP', enums.CardType.Vocal, 8, enums.SpCategoryType.Vocal),
+      makeCard('Da SP', enums.CardType.Dance, 8, enums.SpCategoryType.Dance),
+      makeCard('Vi SP', enums.CardType.Visual, 8, enums.SpCategoryType.Visual),
+      makeCard('全SP', enums.CardType.Assist, 5, enums.SpCategoryType.All),
+    ]
+    const settings = makeSettings({ spConstraint: { vocal: 1, dance: 1, visual: 1 } })
+    const result = await runUnitOptimizerWasm(makeInput(cards, settings))
+
+    // 単属性のSPカード3枚と高得点3枚では324点。全SPなら高得点5枚を入れられる
+    expect(result?.totalScore).toBe(505)
+    expect(result?.members.map(({ card }) => card.name)).toContain('全SP')
+  })
+
   it('除外より固定ロックを優先し、SP All・タイプ上限を満たす最良編成を全列挙oracleと一致させる', async () => {
     const lockedVocal = makeCard('固定Vo', enums.CardType.Vocal, 3)
     const lockedAll = makeCard('固定AllSP', enums.CardType.Assist, 10, enums.SpCategoryType.All)
@@ -201,11 +227,7 @@ describe('最適編成の独立制約fixture', () => {
     })
     const excludedCardNames = [lockedVocal.name, lockedAll.name, excludedHigh.name]
     const input = makeInput(cards, settings, { excludedCardNames })
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
+    const result = await runUnitOptimizerWasm(input)
     const oracle = findBestFixtureLineup(
       [
         { card: lockedVocal, score: 3, spCategory: enums.SpCategoryType.None },
@@ -229,37 +251,28 @@ describe('最適編成の独立制約fixture', () => {
     expect(result?.members.map(({ card }) => card.name)).not.toContain(excludedHigh.name)
   })
 
-  it('SP Allを含む自動レンタル枝を残し、枝の通数と実列挙数を一致させる', () => {
-    const allSp = makeCard('自由枠AllSP', enums.CardType.Assist, 0, enums.SpCategoryType.All)
-    const freePool = [
-      allSp,
+  it('通常枠の全SPで3属性を満たし、未所持の1枚を自動レンタルにできる', async () => {
+    const rental = makeCard('自動レンタル', enums.CardType.Assist, 0)
+    const cards = [
+      makeCard('自由枠AllSP', enums.CardType.Assist, 0, enums.SpCategoryType.All),
       makeCard('自由Vo', enums.CardType.Vocal, 0),
       makeCard('自由Da', enums.CardType.Dance, 0),
       makeCard('自由Vi', enums.CardType.Visual, 0),
       makeCard('自由Assist', enums.CardType.Assist, 0),
-    ].map((card) =>
-      createCandidateCard({
-        card,
-        uncap: enums.UncapType.Four,
-        scoreSettings: makeScoreSettings(true),
-        effectiveCounts: {},
-        parameterBonusRows: [],
-      }),
-    )
-    const rental = createCandidateCard({
-      card: makeCard('自動レンタル', enums.CardType.Assist, 0),
-      uncap: enums.UncapType.Four,
-      scoreSettings: makeScoreSettings(true),
-      effectiveCounts: {},
-      parameterBonusRows: [],
-    })
+      rental,
+    ]
     const settings = makeSettings({ spConstraint: { vocal: 1, dance: 1, visual: 1 } })
+    const input = makeInput(cards, settings, {
+      useFixedUncap: false,
+      cardUncaps: { [rental.name]: enums.UncapType.NotOwned },
+    })
+    let evaluated = 0
+    const result = await runUnitOptimizerWasm(input, {
+      onStats: (stats) => (evaluated = stats.evaluatedCombos),
+    })
 
-    const branches = createSearchBranches([], freePool, [rental], settings)
-
-    expect(branches).toHaveLength(1)
-    expect(branches[0].totalCombos).toBe(1)
-    expect(Array.from(spTypeConstrainedCombos(branches[0].enumeration))).toHaveLength(branches[0].totalCombos)
+    expect(evaluated).toBe(1)
+    expect(result?.members.find((member) => member.isRental)?.card.name).toBe(rental.name)
   })
 
   it('未所持の固定レンタルを通常枠へ移さず、所持ロックをレンタルへ昇格させない', async () => {
@@ -280,26 +293,11 @@ describe('最適編成の独立制約fixture', () => {
         ...Object.fromEntries(fillers.map((card) => [card.name, enums.UncapType.Four])),
       },
     })
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
+    const result = await runUnitOptimizerWasm(input)
 
     expect(result).not.toBeNull()
     expect(result?.members.find(({ card }) => card.name === rental.name)?.isRental).toBe(true)
     expect(result?.members.find(({ card }) => card.name === normalLock.name)?.isRental).toBe(false)
-  })
-
-  it('選択プランと不一致の固定レンタルでレンタル枠なしの編成を作らない', () => {
-    const rental = { ...makeCard('プラン不一致レンタル', enums.CardType.Vocal, 0), plan: enums.PlanType.Logic }
-    const settings = makeSettings({ rentalCardName: rental.name, lockedCards: [rental.name] })
-    const input = makeInput([rental], settings)
-    const schedule = { effectiveCounts: {}, parameterBonusRows: [] }
-    const rentalPool = createRentalPool(input, schedule, new Set(), 10)
-
-    expect(rentalPool).toHaveLength(0)
-    expect(createSearchBranches([], [], rentalPool, settings)).toHaveLength(0)
   })
 
   it('凸数未記録の固定レンタルを既定4凸として扱い、統合時に通常枠へ移せる', async () => {
@@ -319,41 +317,23 @@ describe('最適編成の独立制約fixture', () => {
         ...Object.fromEntries(fillers.map((card) => [card.name, enums.UncapType.Four])),
       },
     })
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
+    const result = await runUnitOptimizerWasm(input)
 
     expect(result).not.toBeNull()
     expect(result?.members.find(({ card }) => card.name === rental.name)?.isRental).toBe(false)
     expect(result?.members.find(({ card }) => card.name === normalLock.name)?.isRental).toBe(true)
   })
 
-  it('同名SP候補のタイプ変更後に古い通数cacheを再利用しない', () => {
-    const countWithType = (type: enums.CardType) =>
-      countSpTypeConstrainedCombos({
-        voSpPool: [{ card: { name: '同名SP', type } }],
-        daSpPool: [],
-        viSpPool: [],
-        allSpPool: [],
-        genVoCount: 0,
-        genDaCount: 0,
-        genViCount: 0,
-        genAsCount: 0,
-        neededVo: 1,
-        neededDa: 0,
-        neededVi: 0,
-        typeVoMin: 1,
-        typeDaMin: 0,
-        typeViMin: 0,
-        typeVoMax: 1,
-        typeDaMax: 0,
-        typeViMax: 0,
-        totalSlots: 1,
-      })
+  it('同名のVo SPカードをDaに変更するとVoの必要枚数を満たさなくなる', async () => {
+    const fillers = Array.from({ length: 5 }, (_, i) => makeCard(`自由${i}`, enums.CardType.Assist, 1))
+    const settings = makeSettings({
+      spConstraint: { vocal: 1, dance: 0, visual: 0 },
+      typeCountMin: { vocal: 1, dance: 0, visual: 0 },
+    })
+    const optimize = (type: enums.CardType) =>
+      runUnitOptimizerWasm(makeInput([...fillers, makeCard('同名SP', type, 1, enums.SpCategoryType.Vocal)], settings))
 
-    expect(countWithType(enums.CardType.Vocal)).toBe(1)
-    expect(countWithType(enums.CardType.Dance)).toBe(0)
+    expect(await optimize(enums.CardType.Vocal)).not.toBeNull()
+    expect(await optimize(enums.CardType.Dance)).toBeNull()
   })
 })

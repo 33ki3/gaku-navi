@@ -19,6 +19,17 @@ describe('application foundation', () => {
     })
   })
 
+  it('日本語や補助文字を含む設定でも従来の64ビットの内容印を保つ', () => {
+    const cases = [{ count: 0 }, { 備考: '試験後のPアイテム\u{1f4da}' }, [null, -0, false, 1.25, '強化'.repeat(256)]]
+    for (const value of cases) {
+      let expected = 0xcbf29ce484222325n
+      for (const byte of new TextEncoder().encode(serializeDomainValue(value))) {
+        expected = BigInt.asUintN(64, (expected ^ BigInt(byte)) * 0x100000001b3n)
+      }
+      expect(createDomainDigest(value)).toBe(expected.toString(16).padStart(16, '0'))
+    }
+  })
+
   it('objectのキー順に依存せずdigestを作る', () => {
     expect(createDomainDigest({ first: 1, second: 2 })).toBe(createDomainDigest({ second: 2, first: 1 }))
     expect(createDomainDigest({ first: 1, second: 2 })).not.toBe(createDomainDigest({ first: 2, second: 1 }))

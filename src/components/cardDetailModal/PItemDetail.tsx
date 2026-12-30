@@ -7,14 +7,14 @@
 import { useTranslation } from 'react-i18next'
 import type { TypeDisplayEntry } from '../../data'
 import * as data from '../../data'
-import type { SupportCard } from '../../types/card'
+import type { PItem } from '../../types/card'
 import { getPItemEffectLabel } from '../../utils/display/effectLabels'
 import { Badge } from '../ui/Badge'
 
 /** PItemDetail コンポーネントに渡すプロパティ */
 interface PItemDetailProps {
   /** Pアイテムデータ */
-  pItem: NonNullable<SupportCard['p_item']>
+  pItem: PItem
   /** タイプ別の色設定 */
   colors: TypeDisplayEntry
 }

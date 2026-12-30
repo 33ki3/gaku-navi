@@ -11,6 +11,7 @@ import {
   applyCalculationVariant,
   createCalculationSnapshot,
   createOptimizeInput,
+  validateScoreSettingsForCalculation,
 } from '../../utils/calculationSnapshot'
 import { calculateCardScores } from '../../utils/calculator/calculateCardScores'
 import { createDefaultSettings } from '../../utils/scoreSettings'
@@ -44,6 +45,22 @@ const applyUnitSettingsVariant = (
 ) => applyCalculationVariant(snapshot, { unitSettings: patch })
 
 describe('calculationSnapshot', () => {
+  it('比較条件や画面で手動入力の退避値を変更しても元の値や別の条件へ伝わらない', () => {
+    const base = createSnapshot()
+    const id = enums.ActionIdType.ClassWork
+    base.scoreSettings.manualScheduleActionCounts = { [id]: 3 }
+    base.scoreSettings.manualParameterBonusBase = { vocal: 100, dance: 200, visual: 300 }
+    const variant = applyCalculationVariant(base, {})
+    const prepared = validateScoreSettingsForCalculation(base.scoreSettings)
+    if (!variant?.scoreSettings.manualScheduleActionCounts || !prepared?.manualParameterBonusBase)
+      throw new Error('手動の退避値がありません')
+    variant.scoreSettings.manualScheduleActionCounts[id] = 9
+    prepared.manualParameterBonusBase.dance = 800
+    expect(base.scoreSettings.manualScheduleActionCounts[id]).toBe(3)
+    expect(base.scoreSettings.manualParameterBonusBase.dance).toBe(200)
+    expect(variant.scoreSettings.manualParameterBonusBase?.dance).toBe(200)
+  })
+
   it('HIFの主属性編集は副属性を保持し、重複する場合だけ補正する', () => {
     const snapshot = createSnapshot()
     snapshot.scoreSettings = {
@@ -151,7 +168,62 @@ describe('calculationSnapshot', () => {
     expect(invalid).toBeNull()
   })
 
-  it('不正なenum・負数・範囲外のvariantを計算前に拒否する', () => {
+  it('SP条件は各属性の上限まで許可し、超過・負数・小数を拒否する', () => {
+    const base = createSnapshot()
+    const variant = (vocal: number) => applyUnitSettingsVariant(base, { spConstraint: { vocal, dance: 0, visual: 0 } })
+    expect(variant(constant.UNIT_SIZE)?.unitSettings.spConstraint.vocal).toBe(constant.UNIT_SIZE)
+    for (const count of [constant.UNIT_SIZE + 1, -1, 0.5]) expect(variant(count)).toBeNull()
+  })
+
+  it('編成のパラメータ上限値は画面で指定できる最大値まで上書きできる', () => {
+    const snapshot = createSnapshot()
+    const maximum = constant.INITIAL_PARAMETER_MAX
+    const variant = applyUnitSettingsVariant(snapshot, { paramCapOverride: maximum })
+
+    expect(variant?.unitSettings.paramCapOverride).toBe(maximum)
+    expect(applyUnitSettingsVariant(snapshot, { paramCapOverride: maximum + 1 })).toBeNull()
+  })
+
+  it('点数と最適編成のどちらの入力でも3軸以外の値を含む条件を拒否する', () => {
+    const base = createSnapshot()
+    const values = { vocal: 10, dance: 20, visual: 30 }
+    const extra = { ...values, other: 40 }
+    expect(applyUnitSettingsVariant(base, { initialParams: values })).not.toBeNull()
+    expect(applyUnitSettingsVariant(base, { initialParams: extra })).toBeNull()
+    expect(
+      applyScoreSettingsVariant(base, { scenario: enums.ScenarioType.Custom, customClassBonus: values }),
+    ).not.toBeNull()
+    expect(applyScoreSettingsVariant(base, { scenario: enums.ScenarioType.Custom, customClassBonus: extra })).toBeNull()
+  })
+
+  it('提供効果だけのPアイテムは新規の上昇回数指定を拒否し、提供回数の調整と既存値は維持する', () => {
+    const original = createSnapshot()
+    const card = original.cardByName.get('いたずらチャンス♪')
+    if (!card?.p_item?.boost) throw new Error('回数上限付きのPアイテムがありません')
+    const custom = {
+      ...card,
+      name: '削除のみ',
+      source: enums.SourceType.User,
+      p_item: { ...card.p_item, boost: { ...card.p_item.boost, value: 0 } },
+    }
+    const pItemCount = { [enums.ActionIdType.SpLessonDa]: 1 }
+    const selfTrigger = { [enums.ActionIdType.Delete]: 1 }
+    const saved = { [custom.name]: { pItemCount } }
+    const snapshot = createCalculationSnapshot({
+      ...original,
+      allCards: [custom],
+      cardByName: new Map([[custom.name, custom]]),
+      cardCountCustom: saved,
+    })
+    expect(snapshot.cardCountCustom).toEqual(saved)
+    expect(applyCalculationVariant(snapshot, { cardCountCustom: saved })).toBeNull()
+    const adjusted = { [custom.name]: { selfTrigger } }
+    expect(applyCalculationVariant(snapshot, { cardCountCustom: adjusted })?.cardCountCustom).toEqual(adjusted)
+    expect(snapshot.cardCountCustom).toEqual(saved)
+    expect(applyCalculationVariant(original, { cardCountCustom: { [card.name]: { pItemCount } } })).not.toBeNull()
+  })
+
+  it('不正なenum・負数のvariantを計算前に拒否する', () => {
     const snapshot = createSnapshot()
 
     expect(
@@ -162,11 +234,6 @@ describe('calculationSnapshot', () => {
     expect(
       applyScoreSettingsVariant(snapshot, {
         actionCounts: { [enums.ActionIdType.Lesson]: -1 },
-      }),
-    ).toBeNull()
-    expect(
-      applyUnitSettingsVariant(snapshot, {
-        exhaustiveCandidateLimit: constant.CANDIDATE_LIMIT_MAX + 1,
       }),
     ).toBeNull()
     expect(

@@ -72,8 +72,14 @@ export function HelpTooltip({ text, className = '' }: HelpTooltipProps) {
           e.stopPropagation()
           setOpen((v) => !v)
         }}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
+        // タップでもclickの前にマウスイベントが発生するため、ホバーでの開閉はマウス操作に限る
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') setOpen(true)
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse') setOpen(false)
+        }}
+        aria-expanded={open}
         className="relative w-4 h-4 rounded-full bg-slate-200 text-slate-500 hover:bg-slate-300 transition-colors cursor-help select-none"
         aria-label={t('ui.accessibility.help')}
       >

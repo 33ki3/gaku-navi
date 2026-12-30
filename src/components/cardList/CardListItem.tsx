@@ -29,7 +29,7 @@ interface CardListItemProps {
   /** スコア（未計算時は 0） */
   score: number
   /** アビリティバッジの翻訳キー一覧 */
-  abilityBadges: TranslationKey[]
+  abilityBadges?: TranslationKey[]
   /** 回数調整が設定されているか */
   hasCountCustom: boolean
 }
@@ -39,7 +39,7 @@ export const CardListItem = memo(function CardListItem({
   card,
   uncap,
   score,
-  abilityBadges,
+  abilityBadges = [],
   hasCountCustom,
 }: CardListItemProps) {
   const { t } = useTranslation()

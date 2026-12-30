@@ -5,7 +5,7 @@
 import type { AppPreferences, PersistedFilterState } from '../types/app'
 import { CardType, ParameterType, PlanType, SortModeType } from '../types/enums'
 import type { UnitSimulatorSettings } from '../types/unit'
-import { EXHAUSTIVE_CANDIDATE_LIMIT, TYPE_COUNT_MAX_DEFAULT, TYPE_COUNT_MIN_DEFAULT } from './common'
+import { TYPE_COUNT_MAX_DEFAULT, TYPE_COUNT_MIN_DEFAULT } from './common'
 
 /** アプリ表示設定の既定値 */
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -56,5 +56,4 @@ export const DEFAULT_UNIT_SIMULATOR_SETTINGS: UnitSimulatorSettings = {
   excludeContestSkillCards: false,
   excludeContestPItems: false,
   ignoreCardExclusions: false,
-  exhaustiveCandidateLimit: EXHAUSTIVE_CANDIDATE_LIMIT,
 }

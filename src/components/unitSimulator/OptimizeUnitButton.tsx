@@ -1,6 +1,4 @@
-/**
- * 最適編成の計算・キャンセルボタン
- */
+/** 最適編成の計算を開始し、実行中はボタンに計算状態を表示する */
 import { useTranslation } from 'react-i18next'
 import type { ExhaustiveProgress } from '../../types/unit'
 
@@ -11,31 +9,15 @@ interface OptimizeUnitButtonProps {
   exhaustiveProgress: ExhaustiveProgress | null
   /** 最適編成計算を開始する関数 */
   onOptimize: () => void
-  /** 計算中の処理をキャンセルする関数 */
-  onCancel: () => void
 }
 /**
  * 計算状態に応じたラベルと色で最適編成ボタンを表示する
  *
- * @param props - 計算状態、進捗、開始・キャンセル処理
+ * @param props - 計算状態、進捗、開始処理
  * @returns 最適編成の計算ボタン
  */
-export function OptimizeUnitButton({
-  isCalculating,
-  exhaustiveProgress,
-  onOptimize,
-  onCancel,
-}: OptimizeUnitButtonProps) {
+export function OptimizeUnitButton({ isCalculating, exhaustiveProgress, onOptimize }: OptimizeUnitButtonProps) {
   const { t } = useTranslation()
-
-  /** 計算中は確認後にキャンセルし、待機中は計算を開始する */
-  const handleClick = () => {
-    if (!isCalculating) {
-      onOptimize()
-      return
-    }
-    if (window.confirm(t('unit.cancel_confirm'))) onCancel()
-  }
 
   const label =
     isCalculating && exhaustiveProgress
@@ -55,11 +37,12 @@ export function OptimizeUnitButton({
   return (
     <button
       type="button"
-      onClick={handleClick}
+      onClick={onOptimize}
+      disabled={isCalculating}
       title={t('unit.auto_optimize_tip')}
       className={`relative flex-1 overflow-hidden rounded-xl py-2 text-xs font-bold transition-colors ${
         isCalculating
-          ? 'bg-slate-200 text-slate-700 hover:bg-slate-300 active:bg-slate-400'
+          ? 'cursor-not-allowed bg-slate-200 text-slate-700'
           : 'bg-blue-600 text-white hover:bg-blue-700 active:bg-blue-800'
       }`}
     >

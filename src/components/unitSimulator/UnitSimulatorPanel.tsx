@@ -109,16 +109,7 @@ export default function UnitSimulatorPanel({
     onSelectionComplete: onManualSelectionComplete,
   })
 
-  const customizedCardNames = useUnitResultSync({
-    result: simulator.result,
-    selectedCards: simulator.settings.selectedCards,
-    rentalCardName: simulator.settings.rentalCardName,
-    cardCountCustom: countCustom.cardCountCustom,
-    cardUncaps,
-    scoreSettings,
-    recalculateScores: simulator.recalculateScores,
-    evaluateCurrentCards: simulator.evaluateCurrentCards,
-  })
+  const customizedCardNames = useUnitResultSync(simulator)
 
   /** シナリオ既定値とユーザー上書きから、実際に使う上限を求める */
   const resolvedParamCap = useMemo(

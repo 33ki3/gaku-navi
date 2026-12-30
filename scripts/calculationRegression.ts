@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMissingPathError, isRecord, isStringArray } from './regressionShared.js'
-import { parameterTypeLabels, renderLineupTable } from './lineupSummary.js'
+import { parameterTypeLabels, planLabel, renderLineupTable, scoreGuide } from './lineupSummary.js'
 
 /** パース済みJSONのうち、名前付きプロパティを持つオブジェクト */
 type JsonRecord = Record<string, unknown>
@@ -15,6 +15,7 @@ interface CalculationLineupMember {
   uncap?: number
   isRental?: boolean
   cardScore?: number
+  parameterBonus?: number
 }
 
 /** 最適編成の表示情報 */
@@ -89,7 +90,7 @@ interface NewScenarioResult {
   headLineup?: CalculationLineup
 }
 
-/** seed付きランダム条件ごとのprofileと比較結果 */
+/** シード付きランダム条件ごとのprofileと比較結果 */
 interface RandomizedProfileChange {
   /** head側のランダム最適編成ID */
   id: string
@@ -137,13 +138,13 @@ export interface CalculationRegressionReport {
   comparedScenarios: ScenarioChange[]
   /** baseに存在せずheadに追加されたシナリオID */
   newScenarioIds: string[]
-  /** headで追加されたシナリオの結果 */
+  /** 変更後に追加されたシナリオの結果 */
   newScenarioResults: NewScenarioResult[]
   /** headに存在せずbaseから削除されたシナリオID */
   removedScenarioIds: string[]
   /** 入力または計算値に差分があったシナリオ */
   changes: ScenarioChange[]
-  /** head側にあるseed付きランダム最適編成のシナリオID */
+  /** head側にあるシード付きランダム最適編成のシナリオID */
   randomizedScenarioIds: string[]
   /** ランダム条件ごとのプロファイルとbase/headの比較状態 */
   randomizedProfiles: RandomizedProfileChange[]
@@ -178,6 +179,9 @@ function lineupFrom(value: unknown): CalculationLineup | undefined {
         ...(typeof member.parameterType === 'string' ? { parameterType: member.parameterType } : {}),
         ...(typeof member.uncap === 'number' && Number.isFinite(member.uncap) ? { uncap: member.uncap } : {}),
         ...(typeof member.isRental === 'boolean' ? { isRental: member.isRental } : {}),
+        ...(typeof member.parameterBonus === 'number' && Number.isFinite(member.parameterBonus)
+          ? { parameterBonus: member.parameterBonus }
+          : {}),
         ...(typeof member.cardScore === 'number' && Number.isFinite(member.cardScore)
           ? { cardScore: member.cardScore }
           : {}),
@@ -424,26 +428,53 @@ export function compareCalculationObservations(
  * @returns Markdownの箇条書き1行
  */
 function formatChange(change: ValueChange): string {
+  const labels: Record<string, string> = {
+    selectedCards: '採用カード',
+    rentalCards: 'レンタル',
+    totalScore: '総合点',
+    total: '合計点',
+    parameterBonus: 'パラボ',
+    eventBoost: 'イベント加点',
+    abilityBreakdown: 'アビリティ内訳',
+    vocal: 'ボーカル',
+    dance: 'ダンス',
+    visual: 'ビジュアル',
+  }
+  const field = change.path
+    .split('.')
+    .map((key) => labels[key] ?? key)
+    .join('・')
   if (change.removed?.length || change.added?.length) {
     const details = [
       ...(change.removed?.length ? [`削除: ${change.removed.join('、')}`] : []),
       ...(change.added?.length ? [`追加: ${change.added.join('、')}`] : []),
     ]
-    return `- ${change.path}: ${details.join(' / ')}`
+    return `- ${field} ${details.join(' / ')}`
   }
 
-  const before = JSON.stringify(change.before) ?? 'undefined'
-  const after = JSON.stringify(change.after) ?? 'undefined'
+  const before = JSON.stringify(change.before) ?? 'なし'
+  const after = JSON.stringify(change.after) ?? 'なし'
   const delta = typeof change.delta === 'number' ? `（${change.delta >= 0 ? '+' : ''}${change.delta}）` : ''
   const reordered = change.reordered ? '（順序変更）' : ''
-  return `- ${change.path}: ${before} → ${after}${delta}${reordered}`
+  return `- ${field} ${before} → ${after}${delta}${reordered}`
+}
+
+function testStatus(status: string): string {
+  const labels: Record<string, string> = {
+    success: '成功',
+    failure: '失敗',
+    skipped: 'スキップ',
+    cancelled: '中止',
+    unknown: '不明',
+  }
+  return labels[status] ?? status
 }
 
 /** base/headの編成を同じ列構成で表示する */
 function renderLineup(
   lineup: CalculationLineup | undefined,
   score: number | undefined,
-  side: 'Base' | 'Head',
+  side: '変更前' | '変更後',
 ): string[] {
   const title = `**最適編成（${side} / アプリの結果）**`
   if (!lineup) return [title, '', '編成データがありません。']
@@ -452,19 +483,12 @@ function renderLineup(
   return [title, '', renderLineupTable(lineup.members, totalScore)]
 }
 
-/** プラン値を表示用のラベルへ変換する */
-function planLabel(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0) return '—'
-  const labels: Record<string, string> = { sense: 'Sense', logic: 'Logic', anomaly: 'Anomaly' }
-  return labels[value.toLowerCase()] ?? value
-}
-
 /** 条件説明からプランと凸数表記を分離し、比較表の条件欄を簡潔にする */
 function conditionLabel(description: string | undefined, id: string, plan: string | undefined): string {
   const planValue = plan?.toLowerCase()
   const parts = (description ?? id)
     .split(' / ')
-    .filter((part) => part.toLowerCase() !== planValue && part !== '全カード4凸')
+    .filter((part) => planLabel(part).toLowerCase() !== planValue && part !== '全カード4凸')
   return parts.join(' / ')
 }
 
@@ -514,7 +538,10 @@ function renderScoreComparisonTable(
     baselinePresent: boolean
   }>,
 ): string {
-  const lines = ['| 状態 | 条件 | プラン | Base総合点 | Head総合点 | 差 |', '| --- | --- | --- | ---: | ---: | ---: |']
+  const lines = [
+    '| 状態 | 条件 | プラン | 変更前の総合点 | 変更後の総合点 | 差 |',
+    '| --- | --- | --- | ---: | ---: | ---: |',
+  ]
 
   for (const row of rows) {
     const status = !row.baselinePresent
@@ -548,12 +575,12 @@ function renderLineupComparison(
 
   if (!baseLineup && !headLineup) return []
   if (baseTable && headTable && baseTable === headTable) {
-    return ['**Base / Head共通の最適編成（アプリの結果）**', '', baseTable]
+    return ['**変更前後共通の最適編成**', '', baseTable]
   }
 
   return [
-    ...(baseLineup || baseScore !== undefined ? renderLineup(baseLineup, baseScore, 'Base') : []),
-    ...(headLineup || headScore !== undefined ? ['', ...renderLineup(headLineup, headScore, 'Head')] : []),
+    ...(baseLineup || baseScore !== undefined ? renderLineup(baseLineup, baseScore, '変更前') : []),
+    ...(headLineup || headScore !== undefined ? ['', ...renderLineup(headLineup, headScore, '変更後')] : []),
   ]
 }
 
@@ -578,7 +605,7 @@ function renderScenarioDetails(row: {
       ? '入力差分あり'
       : row.changes.length > 0
         ? '計算差分あり'
-        : 'Base / Head一致'
+        : '変更前後で一致'
   const lines = [
     '<details>',
     `<summary>${condition} / ${planLabel(row.plan ?? row.profile?.plan)} / ${status}</summary>`,
@@ -586,14 +613,14 @@ function renderScenarioDetails(row: {
   ]
   const profileLabel = randomProfileLabel(row.profile)
   if (profileLabel) lines.push(`条件設定: ${profileLabel}`, '')
-  if (row.inputChanged) lines.push('入力条件がBaseとHeadで異なります。', '')
+  if (row.inputChanged) lines.push('入力条件が変更前後で異なります。', '')
 
   if (row.changes.length > 0) {
     lines.push('**計算値の差分**', '', ...row.changes.map(formatChange), '')
   } else if (row.baselinePresent) {
-    lines.push('BaseとHeadの計算結果は一致しました。', '')
+    lines.push('変更前後の計算結果は一致しました。', '')
   } else {
-    lines.push('Baseに比較条件がありません。Headの結果を表示します。', '')
+    lines.push('変更前に比較条件がありません。変更後の結果を表示します。', '')
   }
 
   lines.push(...renderLineupComparison(row.baseLineup, row.headLineup, row.baseScore, row.headScore), '')
@@ -625,43 +652,44 @@ export function renderCalculationRegressionReport(report: CalculationRegressionR
     '<!-- gaku-navi-calculation-regression -->',
     '# 計算回帰テスト',
     '',
-    `実行: seed \`${report.seed}\``,
-    `読み込んだ観測: base ${report.baseScenarioCount}件 / head ${report.headScenarioCount}件`,
+    `乱数シード \`${report.seed}\``,
+    `観測件数 変更前 ${report.baseScenarioCount}件 / 変更後 ${report.headScenarioCount}件`,
     `比較できた条件: ${report.comparedScenarioCount}件 / ランダム条件: ${report.randomizedScenarioIds.length}件 / 計算差分: ${report.changes.length}件`,
     `新規条件: ${report.newScenarioIds.length}件 / 削除条件: ${report.removedScenarioIds.length}件`,
-    `Vitest: base ${report.baseStatus} / head ${report.headStatus}`,
+    `単体テスト 変更前 ${testStatus(report.baseStatus)} / 変更後 ${testStatus(report.headStatus)}`,
     '',
     '<details>',
     '<summary>結果の見方</summary>',
     '',
-    '- 条件ごとの総合点・プラン・差を一覧し、カード編成も確認できます。',
-    '- Base / Headで編成と点数が同じ場合も、共通編成を1つ表示します。',
-    '- seed付きランダム条件は読みやすい設定概要を表示し、再現用JSONは折りたたんでいます。',
-    '- 計算差分は情報表示です。Vitestの計算失敗はCIチェックで検出します。',
+    '- ' + scoreGuide,
+    '- 変更前後で編成と点数が同じ場合も、共通編成を1つ表示します。',
+    '- シード付きランダム条件は読みやすい設定概要を表示し、再現用JSONは折りたたんでいます。',
+    '- 計算差分は情報表示です。計算テストの失敗は自動チェックで検出します。',
     '</details>',
     '',
   ]
 
   // 比較元がない初回実行では差分を捏造せず、headの観測が用意できたことを説明する
-  if (!report.baselineAvailable) lines.push('baseの計算結果がないため、headの結果を基準として保存しました。', '')
+  if (!report.baselineAvailable) lines.push('変更前の計算結果がないため、変更後の結果を基準として保存しました。', '')
 
   const newFixedScenarios = report.newScenarioResults.filter(({ id }) => !id.startsWith('optimization-random-'))
   if (newFixedScenarios.length > 0) {
     lines.push(
       '<details>',
-      `<summary>headで追加された固定条件（${newFixedScenarios.length}件）</summary>`,
+      `<summary>変更後に追加された固定条件（${newFixedScenarios.length}件）</summary>`,
       '',
       '## 新規条件',
       '',
     )
     for (const scenario of newFixedScenarios) {
       lines.push(`### ${scenario.description ?? scenario.id}`, '', `ID: \`${scenario.id}\``, '')
-      if (scenario.headLineup) lines.push(...renderLineup(scenario.headLineup, scenario.headScore, 'Head'), '')
+      if (scenario.headLineup) lines.push(...renderLineup(scenario.headLineup, scenario.headScore, '変更後'), '')
     }
     lines.push('</details>', '')
   }
 
-  if (report.removedScenarioIds.length) lines.push(`headで削除された条件: ${report.removedScenarioIds.join('、')}`, '')
+  if (report.removedScenarioIds.length)
+    lines.push(`変更後に削除された条件: ${report.removedScenarioIds.join('、')}`, '')
 
   const fixedComparisons = report.comparedScenarios.filter(({ id }) => !id.startsWith('optimization-random-'))
   if (fixedComparisons.length > 0) {
@@ -683,9 +711,9 @@ export function renderCalculationRegressionReport(report: CalculationRegressionR
     const changedRandomizedProfiles = report.randomizedProfiles.filter(({ changed }) => changed).length
     lines.push(
       '<details>',
-      `<summary>seed付きランダム条件（${report.randomizedScenarioIds.length}件 / 差分 ${changedRandomizedProfiles}件）</summary>`,
+      `<summary>シード付きランダム条件（${report.randomizedScenarioIds.length}件 / 差分 ${changedRandomizedProfiles}件）</summary>`,
       '',
-      '## seed付きランダム条件',
+      '## シード付きランダム条件',
       '',
       renderScoreComparisonTable(report.randomizedProfiles),
       '',

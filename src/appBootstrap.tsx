@@ -13,7 +13,12 @@ function isTranslationResource(value: unknown): value is Record<string, unknown>
 }
 
 /** カード・Pアイドル・翻訳を初期化して画面を描画する */
-export async function startApp(rawCards: unknown, rawPIdols: unknown, rawLocale: unknown): Promise<void> {
+export async function startApp(
+  rawCards: unknown,
+  rawPIdols: unknown,
+  rawLocale: unknown,
+  wasm: PromiseSettledResult<void>,
+): Promise<void> {
   if (!isTranslationResource(rawLocale)) {
     throw new Error('Locale data must be an object')
   }
@@ -24,6 +29,7 @@ export async function startApp(rawCards: unknown, rawPIdols: unknown, rawLocale:
   initializeCards(rawCards)
   initializePIdols(rawPIdols)
   await initializeI18n(rawLocale)
+  if (wasm.status === 'rejected') throw wasm.reason
 
   const root = createRoot(rootElement)
   root.render(

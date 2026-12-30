@@ -1,5 +1,5 @@
 /**
- * サポート操作コンテキスト（データ層 + UI層の2分割）
+ * サポート一覧の操作と回数調整に使うコンテキスト
  *
  * CardList と CardListItem で共有するサポート操作を Context で提供する。
  * 安定したアクション関数（データ層）と変化する UI 状態（UI層）を分離し、
@@ -7,13 +7,11 @@
  *
  * - CardDataContext: getCardUncap, onCardClick, onScoreClick, onUncapChange, isCardExcluded
  * - CardUIContext: cardListMode, uncapEditMode, onToggleUncapEdit, isCardEligible
- *
- * App.tsx で両方の Provider を使って値を渡し、
- * 子コンポーネントでは useCardDataContext() / useCardUIContext() で取得する。
+ * - EffectiveActionCountsContext: 点数詳細と編成の回数調整欄で共有するアクション回数
  */
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useContext } from 'react'
-import type { SupportCard } from '../types/card'
+import type { ActionCounts, SupportCard } from '../types/card'
 import type { CardListInteractionModeType, UncapType } from '../types/enums'
 
 /** CardDataContext が提供する値の型（安定したアクション関数） */
@@ -49,6 +47,9 @@ const CardDataContext = createContext<CardDataContextValue | null>(null)
 
 /** UI層 Context 本体（初期値 null） */
 const CardUIContext = createContext<CardUIContextValue | null>(null)
+
+/** 点数詳細と編成の調整欄が使う採点前の回数。一覧の操作用Contextから分けて更新する */
+export const EffectiveActionCountsContext = createContext<ActionCounts>({})
 
 /** データ層 Context の Provider（App.tsx で使う） */
 export const CardDataProvider = CardDataContext.Provider

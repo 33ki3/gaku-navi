@@ -7,7 +7,7 @@
 import type { CardAbilityBoost, CardAbilityDetail, CardCalculationResult, ParameterValues } from '../types/card'
 import * as enums from '../types/enums'
 import type { SupportSynergyDetail, SynergyProviderDetail } from '../types/unit'
-import { isActionCountRecord, isParameterValues } from './domainValueValidation'
+import { isActionCountRecord, isActionId, isParameterValues } from './domainValueValidation'
 import { isEnumValue, isFiniteNumber, isOptional, isRecord } from './valueValidation'
 
 /** 保存時にカード本体を名前へ置き換えた編成メンバー */
@@ -99,11 +99,11 @@ function isCardCalculationResult(value: unknown): value is CardCalculationResult
 }
 
 /** サポート間連携の提供元詳細か判定する */
-function isSynergyProviderDetail(value: unknown): value is SynergyProviderDetail {
+export function isSynergyProviderDetail(value: unknown): value is SynergyProviderDetail {
   return (
     isRecord(value) &&
     typeof value.providerName === 'string' &&
-    isEnumValue(value.actionId, enums.ActionIdType) &&
+    isActionId(value.actionId) &&
     isFiniteNumber(value.count)
   )
 }

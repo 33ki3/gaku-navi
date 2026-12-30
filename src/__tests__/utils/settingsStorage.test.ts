@@ -72,6 +72,17 @@ describe('最適編成設定の永続化', () => {
     expect(loadUnitSimulatorSettings()).toEqual(settings)
   })
 
+  it('定義された編成設定だけを読み取り、次の保存時に未知の項目を取り除く', () => {
+    const settings = { ...constant.DEFAULT_UNIT_SIMULATOR_SETTINGS, lockedCards: ['固定'], paramCapOverride: 3000 }
+    const stored = { ...settings, unknownOption: true }
+    localStorage.setItem(constant.UNIT_SIMULATOR_STORAGE_KEY, JSON.stringify(stored))
+
+    expect(loadUnitSimulatorSettings()).toEqual(settings)
+    expect(localStorage.getItem(constant.UNIT_SIMULATOR_STORAGE_KEY)).toBe(JSON.stringify(stored))
+    expect(saveUnitSimulatorSettings(stored)).toBe(true)
+    expect(JSON.parse(localStorage.getItem(constant.UNIT_SIMULATOR_STORAGE_KEY) ?? 'null')).toEqual(settings)
+  })
+
   it('現行項目が不正なら読み込みを拒否する', () => {
     localStorage.setItem(
       constant.UNIT_SIMULATOR_STORAGE_KEY,

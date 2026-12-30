@@ -121,6 +121,36 @@ describe('画面の表記とマスタの整合性', () => {
     expect(metric.production.stamina_spent).toBe('合計体力消費数')
   })
 
+  it('アイドル順と各アチーブの正式名称を維持する', () => {
+    expect(data.IDOL_ACHIEVEMENTS.map(({ id }) => id)).toEqual(Object.values(enums.IdolId))
+    for (const { id, nameKey, trackers } of data.IDOL_ACHIEVEMENTS) {
+      expect(ja).toHaveProperty(nameKey, ja.idol_names[id])
+      for (const { titleKey } of trackers) {
+        expect(titleKey.split('.')[3]).toBe(id)
+        expect(ja).toHaveProperty(titleKey, expect.any(String))
+      }
+    }
+  })
+
+  it('アイドルごとの未実装項目を除き、親愛度とクリア時パラメータの条件を引き継ぐ', () => {
+    const { Hiwatari, Tsubame, Misuzu, Saki, Sena } = enums.IdolId
+    const { Affection, Status, SpecialTrainingStage7, TrueEndHif } = enums.IdolAchievementMetric
+    const counts: Partial<Record<enums.IdolId, number>> = { [Hiwatari]: 32, [Tsubame]: 36, [Misuzu]: 37 }
+    for (const { id, trackers } of data.IDOL_ACHIEVEMENTS) {
+      expect(trackers).toHaveLength(counts[id] ?? 38)
+      expect(trackers.some(({ metric }) => metric === SpecialTrainingStage7)).toBe(
+        id !== Hiwatari && id !== Tsubame && id !== Misuzu,
+      )
+      expect(trackers.some(({ metric }) => metric === TrueEndHif)).toBe(id !== Hiwatari && id !== Tsubame)
+      expect(trackers.find(({ metric }) => metric === Affection)?.milestones).toEqual(
+        id === Hiwatari ? [{ threshold: 9, exp: 400 }] : undefined,
+      )
+      expect(trackers.find(({ metric }) => metric === Status)?.milestones).toEqual([
+        { threshold: id === Saki || id === Sena ? 900 : 1000, exp: 300 },
+      ])
+    }
+  })
+
   it('各アイドルの項目が重複せず、特訓・ランクを個別に持つ', () => {
     for (const idol of data.IDOL_ACHIEVEMENTS) {
       expect(new Set(idol.trackers.map(({ metric }) => metric)).size).toBe(idol.trackers.length)

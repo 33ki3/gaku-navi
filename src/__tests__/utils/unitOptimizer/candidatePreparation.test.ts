@@ -1,24 +1,13 @@
-/**
- * 最適編成候補準備のテスト
- *
- * コンテスト用除外オプションなど、候補プール作成時のフィルタ条件を検証する。
- */
+/** 通常枠とレンタル枠の採用条件、イベントとPアイテムの連携を実際の編成結果で検証する */
 import { describe, expect, it } from 'vitest'
 
 import * as constant from '../../../constant'
-import { AllCards } from '../../../data/card/cards'
 import type { Ability, SkillCardInfo, SupportCard } from '../../../types/card'
 import * as enums from '../../../types/enums'
 import type { UnitSimulatorSettings } from '../../../types/unit'
+import type { OptimizeInput } from '../../../types/unitOptimizer'
 import { createDefaultSettings } from '../../../utils/scoreSettings'
-import {
-  type CandidateCard,
-  createFixedCandidates,
-  createRentalPool,
-  prepareCandidates,
-} from '../../../utils/unitOptimizer/candidatePreparation'
-import { rankSynergyCandidates, selectSynergyCandidates } from '../../../utils/unitOptimizer/synergySelection'
-import { evaluateManualUnit, exhaustiveOptimizeAsync } from '../../../utils/unitSimulator'
+import { runManualUnitWasm, runUnitOptimizerWasm } from '../../../utils/unitOptimizer/unitOptimizerWasm'
 
 /** テスト用スキルカード */
 const testSkillCard: SkillCardInfo = {
@@ -62,16 +51,8 @@ function makeSettings(overrides: Partial<UnitSimulatorSettings> = {}): UnitSimul
     plan: enums.PlanType.Sense,
     allowedTypes: [],
     spConstraint: { vocal: 0, dance: 0, visual: 0 },
-    typeCountMin: {
-      [enums.ParameterType.Vocal]: constant.TYPE_COUNT_MIN_DEFAULT,
-      [enums.ParameterType.Dance]: constant.TYPE_COUNT_MIN_DEFAULT,
-      [enums.ParameterType.Visual]: constant.TYPE_COUNT_MIN_DEFAULT,
-    },
-    typeCountMax: {
-      [enums.ParameterType.Vocal]: constant.TYPE_COUNT_MAX_DEFAULT,
-      [enums.ParameterType.Dance]: constant.TYPE_COUNT_MAX_DEFAULT,
-      [enums.ParameterType.Visual]: constant.TYPE_COUNT_MAX_DEFAULT,
-    },
+    typeCountMin: { vocal: 0, dance: 0, visual: 0 },
+    typeCountMax: { vocal: constant.UNIT_SIZE, dance: constant.UNIT_SIZE, visual: constant.UNIT_SIZE },
     paramBonusPercent: { vocal: 0, dance: 0, visual: 0 },
     rentalCardName: null,
     lockedCards: [],
@@ -84,7 +65,18 @@ function makeSettings(overrides: Partial<UnitSimulatorSettings> = {}): UnitSimul
   }
 }
 
-describe('候補準備のコンテスト用除外', () => {
+function makeInput(cards: SupportCard[], overrides: Partial<UnitSimulatorSettings> = {}): OptimizeInput {
+  return {
+    settings: makeSettings(overrides),
+    scoreSettings: { ...createDefaultSettings(enums.ScenarioType.Custom), useScheduleLimits: false },
+    cardUncaps: {},
+    excludedCardNames: [],
+    allCards: cards,
+    cardByName: new Map(cards.map((card) => [card.name, card])),
+  }
+}
+
+describe('通常枠とレンタル枠の除外条件', () => {
   const normal = makeCard('通常サポート')
   const skillCard = makeCard('スキルカード持ち', { skill_card: testSkillCard })
   const memorizablePItem = makeCard('メモリ化Pアイテム持ち', {
@@ -101,148 +93,48 @@ describe('候補準備のコンテスト用除外', () => {
       memory: enums.PItemMemoryType.NonMemorizable,
     },
   })
-  const allCards = [normal, skillCard, memorizablePItem, nonMemorizablePItem]
-  const schedule = { effectiveCounts: {}, parameterBonusRows: [] }
+  const fillers = Array.from({ length: constant.UNIT_SIZE - 1 }, (_, i) => makeCard(`自由枠${i}`))
 
-  function makeInput(settings: UnitSimulatorSettings) {
-    return {
-      settings,
-      scoreSettings: createDefaultSettings(),
-      cardUncaps: {},
-      cardCountCustom: {},
-      excludedCardNames: [],
-      allCards,
-      cardByName: new Map(allCards.map((card) => [card.name, card])),
+  it.each([
+    { card: normal, allowed: true },
+    { card: skillCard, allowed: false },
+    { card: memorizablePItem, allowed: false },
+    { card: nonMemorizablePItem, allowed: true },
+    { card: skillCard, allowed: true, settings: { excludeContestSkillCards: false } },
+    { card: memorizablePItem, allowed: true, settings: { excludeContestPItems: false } },
+    { card: normal, allowed: false, excluded: true },
+    {
+      card: makeCard('許可対象外のDa', { type: enums.CardType.Dance, parameter_type: enums.ParameterType.Dance }),
+      allowed: false,
+      settings: { allowedTypes: [enums.CardType.Vocal] },
+    },
+  ])('$card.name の通常枠とレンタル枠での採用可否は $allowed', async ({ card, allowed, settings, excluded }) => {
+    // 残りの5枚を共通にし、固定レンタルと未所持指定で検証対象の枠を切り替える
+    const input = makeInput([...fillers, card], settings)
+    if (excluded) input.excludedCardNames = [card.name]
+    input.settings.lockedCards = [fillers[0].name]
+    input.settings.rentalCardName = fillers[0].name
+    const normalResult = await runUnitOptimizerWasm(input)
+
+    input.settings.lockedCards = []
+    input.settings.rentalCardName = null
+    input.cardUncaps[card.name] = enums.UncapType.NotOwned
+    const rentalResult = await runUnitOptimizerWasm(input)
+
+    if (allowed) {
+      expect(normalResult?.members.find((member) => member.card.name === card.name)?.isRental).toBe(false)
+      expect(rentalResult?.members.find((member) => member.card.name === card.name)?.isRental).toBe(true)
+    } else {
+      expect(normalResult).toBeNull()
+      expect(rentalResult).toBeNull()
     }
-  }
-
-  it('スキルカード持ちとメモリ化Pアイテム持ちを通常候補とレンタル候補から除外する', () => {
-    const input = makeInput(makeSettings())
-
-    const candidates = prepareCandidates(input, schedule)
-    const rentalPool = createRentalPool(input, schedule, new Set(), 10)
-
-    expect(candidates.map((candidate) => candidate.card.name)).toEqual(['メモリ化不可Pアイテム持ち', '通常サポート'])
-    expect(rentalPool.map((candidate) => candidate.card.name)).toEqual(['メモリ化不可Pアイテム持ち', '通常サポート'])
   })
 
-  it('スキルカード除外だけ有効ならメモリ化Pアイテム持ちは候補に残す', () => {
-    const input = makeInput(makeSettings({ excludeContestSkillCards: true, excludeContestPItems: false }))
-
-    const candidates = prepareCandidates(input, schedule)
-    const rentalPool = createRentalPool(input, schedule, new Set(), 10)
-
-    expect(candidates.map((candidate) => candidate.card.name)).toEqual([
-      'メモリ化Pアイテム持ち',
-      'メモリ化不可Pアイテム持ち',
-      '通常サポート',
-    ])
-    expect(rentalPool.map((candidate) => candidate.card.name)).toEqual([
-      'メモリ化Pアイテム持ち',
-      'メモリ化不可Pアイテム持ち',
-      '通常サポート',
-    ])
-  })
-
-  it('メモリ化Pアイテム除外だけ有効ならスキルカード持ちは候補に残す', () => {
-    const input = makeInput(makeSettings({ excludeContestSkillCards: false, excludeContestPItems: true }))
-
-    const candidates = prepareCandidates(input, schedule)
-    const rentalPool = createRentalPool(input, schedule, new Set(), 10)
-
-    expect(candidates.map((candidate) => candidate.card.name)).toEqual([
-      'スキルカード持ち',
-      'メモリ化不可Pアイテム持ち',
-      '通常サポート',
-    ])
-    expect(rentalPool.map((candidate) => candidate.card.name)).toEqual([
-      'スキルカード持ち',
-      'メモリ化不可Pアイテム持ち',
-      '通常サポート',
-    ])
-  })
-
-  it('通常ロックされたサポートはコンテスト用除外対象でも固定候補として残す', () => {
-    const skillCard = makeCard('固定スキルカード持ち', { skill_card: testSkillCard })
-    const input = {
-      settings: makeSettings({ lockedCards: [skillCard.name] }),
-      scoreSettings: createDefaultSettings(),
-      cardUncaps: {},
-      cardCountCustom: {},
-      excludedCardNames: [],
-      allCards: [skillCard],
-      cardByName: new Map([[skillCard.name, skillCard]]),
-    }
-    const schedule = { effectiveCounts: {}, parameterBonusRows: [] }
-
-    const candidates = prepareCandidates(input, schedule)
-
-    expect(candidates.map((candidate) => candidate.card.name)).toEqual([skillCard.name])
-  })
-
-  it('指定除外したサポートを通常候補と自動レンタル候補から除外する', () => {
-    const input = {
-      ...makeInput(makeSettings()),
-      excludedCardNames: ['通常サポート'],
-    }
-
-    const candidates = prepareCandidates(input, schedule)
-    const rentalPool = createRentalPool(input, schedule, new Set(), 10)
-
-    expect(candidates.map((candidate) => candidate.card.name)).not.toContain('通常サポート')
-    expect(rentalPool.map((candidate) => candidate.card.name)).not.toContain('通常サポート')
-  })
-
-  it('指定除外しても通常ロックされたサポートは固定候補として残す', () => {
-    const lockedName = '固定対象'
-    const lockedCard = makeCard(lockedName)
-    const input = {
-      settings: makeSettings({ lockedCards: [lockedName] }),
-      scoreSettings: createDefaultSettings(),
-      cardUncaps: {},
-      cardCountCustom: {},
-      allCards: [lockedCard],
-      cardByName: new Map([[lockedName, lockedCard]]),
-      excludedCardNames: [lockedName],
-    }
-
-    const candidates = prepareCandidates(input, schedule)
-
-    expect(candidates.map((candidate) => candidate.card.name)).toEqual([lockedName])
-  })
-})
-
-describe('Pアイテム相乗効果を考慮した候補選定', () => {
-  it('基礎点が低いPアイテム行動提供元を候補に残す', () => {
-    const settings = makeSettings({
-      plan: enums.PlanType.Sense,
-      allowedTypes: [enums.CardType.Vocal, enums.CardType.Dance, enums.CardType.Visual, enums.CardType.Assist],
-    })
-    const scoreSettings = { ...createDefaultSettings(), useFixedUncap: true }
-    const input = {
-      settings,
-      scoreSettings,
-      cardUncaps: {},
-      cardCountCustom: {},
-      excludedCardNames: [],
-      allCards: AllCards,
-      cardByName: new Map(AllCards.map((card) => [card.name, card])),
-    }
-    const schedule = {
-      effectiveCounts: {
-        [enums.ActionIdType.SpLessonDa]: 3,
-        [enums.ActionIdType.SpLessonVo]: 3,
-      },
-      parameterBonusRows: [],
-    }
-
-    const candidates = prepareCandidates(input, schedule)
-    const pool = selectSynergyCandidates(candidates, 30)
-    const rentalPool = createRentalPool(input, schedule, new Set(), 30)
-    const expectedNames = ['ふわふわでワクワク', '今はあえて、背を向けて']
-
-    expect(pool.map((candidate) => candidate.card.name)).toEqual(expect.arrayContaining(expectedNames))
-    expect(rentalPool.map((candidate) => candidate.card.name)).toEqual(expect.arrayContaining(expectedNames))
+  it.each([skillCard, normal])('コンテスト除外や指定除外より $name の通常ロックを優先する', async (card) => {
+    const input = makeInput([...fillers, card], { lockedCards: [card.name] })
+    if (card === normal) input.excludedCardNames = [card.name]
+    const result = await runUnitOptimizerWasm(input)
+    expect(result?.members.find((member) => member.card.name === card.name)?.isRental).toBe(false)
   })
 })
 
@@ -284,22 +176,6 @@ const synergyCases = [
   },
 ]
 
-function makeSynergyInput(cards: SupportCard[], overrides: Partial<UnitSimulatorSettings> = {}) {
-  return {
-    settings: makeSettings({ excludeContestSkillCards: false, excludeContestPItems: false, ...overrides }),
-    scoreSettings: {
-      ...createDefaultSettings(),
-      useFixedUncap: true,
-      parameterBonusBase: { vocal: 0, dance: 0, visual: 0 },
-    },
-    cardUncaps: {},
-    cardCountCustom: {},
-    excludedCardNames: [],
-    allCards: cards,
-    cardByName: new Map(cards.map((card) => [card.name, card])),
-  }
-}
-
 function makeSynergyPair(testCase: (typeof synergyCases)[number], receiverOverrides: Partial<Ability> = {}) {
   const provider = makeCard('提供元', {
     events: [{ release: enums.ReleaseConditionType.Initial, effect_type: testCase.event, title: '提供イベント' }],
@@ -331,46 +207,22 @@ function makeSynergyPair(testCase: (typeof synergyCases)[number], receiverOverri
   return { provider, receiver, cards: [...fillers, provider, receiver] }
 }
 
-const emptySchedule = { effectiveCounts: {}, parameterBonusRows: [] }
-
-function getCandidatesWithSynergy(
-  candidates: readonly CandidateCard[],
-  limit: number,
-  context: Parameters<typeof rankSynergyCandidates>[1],
-): CandidateCard[] {
-  return rankSynergyCandidates(candidates, context)
-    .filter(({ providedScore, receivedScore }) => providedScore > 0 || receivedScore > 0)
-    .slice(0, limit)
-    .map(({ candidate }) => candidate)
-}
-
-describe('イベントとPアイテムの両側の候補保護', () => {
-  it('レンタル名が固定カード一覧に含まれるなら、通常枠の凸数と分けて4凸の固定レンタルを作る', async () => {
+describe('通常枠とレンタル枠の連携', () => {
+  it('固定レンタルは4凸、通常ロックは所持凸数で採点する', async () => {
     const rental = makeCard('固定レンタル')
     const normal = makeCard('通常固定')
-    const input = makeSynergyInput([rental, normal, ...Array.from({ length: 4 }, (_, i) => makeCard(`自由枠${i}`))], {
+    const input = makeInput([rental, normal, ...Array.from({ length: 4 }, (_, i) => makeCard(`自由枠${i}`))], {
       rentalCardName: rental.name,
       lockedCards: [rental.name, normal.name],
-      typeCountMax: { vocal: 6, dance: 6, visual: 6 },
     })
-    input.scoreSettings.useFixedUncap = false
     input.cardUncaps = { [rental.name]: enums.UncapType.Zero, [normal.name]: enums.UncapType.Zero }
-    const candidates = prepareCandidates(input, emptySchedule)
 
-    const rentals = createRentalPool(input, emptySchedule, new Set(), 10, candidates)
-    const fixed = createFixedCandidates(input, candidates, rentals)
-
-    expect(fixed.map((candidate) => [candidate.card.name, candidate.uncap])).toEqual([
-      [normal.name, enums.UncapType.Zero],
-      [rental.name, enums.UncapType.Four],
-    ])
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
-    expect(result?.members.find((member) => member.isRental)?.card.name).toBe(rental.name)
-    expect(result?.members.find((member) => member.isRental)?.uncap).toBe(enums.UncapType.Four)
+    const result = await runUnitOptimizerWasm(input)
+    expect(result?.members.find((member) => member.isRental)).toMatchObject({
+      card: { name: rental.name },
+      uncap: enums.UncapType.Four,
+    })
+    expect(result?.members.find((member) => member.card.name === normal.name)?.uncap).toBe(enums.UncapType.Zero)
   })
 
   it('同じ発動条件でも上限の異なるアビリティは、それぞれの使用済み回数で結果表示へ加点する', () => {
@@ -399,468 +251,246 @@ describe('イベントとPアイテムの両側の候補保護', () => {
         },
       ],
     })
-    const input = makeSynergyInput([provider, receiver], { selectedCards: [provider.name, receiver.name] })
-    input.scoreSettings.useScheduleLimits = false
+    const input = makeInput([provider, receiver], { selectedCards: [provider.name, receiver.name] })
     input.scoreSettings.actionCounts = { [enums.ActionIdType.PItemAcquire]: 2 }
 
-    const result = evaluateManualUnit(input)
+    const result = runManualUnitWasm(input)
     const member = result?.members.find((member) => member.card.name === receiver.name)
 
     expect(member?.supportSynergy).toBe(100)
     expect(member?.supportSynergyDetail[enums.TriggerKeyType.PItemAcquire]).toBe(1)
   })
 
-  it.each(synergyCases)('$labelの提供元と低基礎点の受け手を通常・レンタル候補へ残す', (testCase) => {
-    const { cards } = makeSynergyPair(testCase)
-    const input = makeSynergyInput(cards)
-    const candidates = prepareCandidates(input, emptySchedule)
-    expect(candidates.slice(0, 10).map((candidate) => candidate.card.name)).not.toContain('受け手')
-    for (const pool of [
-      selectSynergyCandidates(candidates, 10),
-      createRentalPool(input, emptySchedule, new Set(), 10),
-    ]) {
-      expect(pool).toHaveLength(10)
-      expect(pool.map((candidate) => candidate.card.name)).toEqual(expect.arrayContaining(['提供元', '受け手']))
+  it.each(synergyCases)('$labelで低基礎点の2枚を採用し、連携を1回だけ加点する', async (testCase) => {
+    const { cards, provider, receiver } = makeSynergyPair(testCase)
+    const input = makeInput(cards)
+    const result = await runUnitOptimizerWasm(input)
+    if (!result) throw new Error('連携を含む編成が見つかりません')
+
+    const names = result.members.map((member) => member.card.name)
+    expect(names).toEqual(expect.arrayContaining([provider.name, receiver.name]))
+    expect(result.members.find((member) => member.card.name === receiver.name)?.supportSynergy).toBe(1000)
+    // 基礎点100の4枚に、提供元と受け手の連携1000点を加算する
+    expect(result.totalScore).toBe(1400)
+    input.settings.selectedCards = names
+    input.settings.rentalCardName = result.members.find((member) => member.isRental)?.card.name ?? null
+    expect(runManualUnitWasm(input)?.totalScore).toBe(result.totalScore)
+  })
+
+  it('同じ提供元の連携内訳は登録順にかかわらず点数設定と同じ獲得、削除の順になる', () => {
+    const { provider, receiver } = makeSynergyPair(synergyCases[3])
+    const acquire = makeSynergyPair(synergyCases[1])
+    provider.events.push(...acquire.provider.events)
+    receiver.abilities.push(...acquire.receiver.abilities)
+    const input = makeInput([provider, receiver], { selectedCards: [provider.name, receiver.name] })
+    const member = runManualUnitWasm(input)?.members.find((entry) => entry.card.name === receiver.name)
+    expect(member?.synergyProviders.map(({ actionId }) => actionId)).toEqual([
+      enums.ActionIdType.SkillAcquire,
+      enums.ActionIdType.Delete,
+    ])
+  })
+
+  it('同点の候補を逆順で渡しても編成の表示順とレンタルが変わらない', async () => {
+    const { cards } = makeSynergyPair(synergyCases[3])
+    const forward = await runUnitOptimizerWasm(makeInput(cards))
+    const reversed = await runUnitOptimizerWasm(makeInput([...cards].reverse()))
+    expect(forward?.totalScore).toBe(1400)
+    expect(reversed?.members).toEqual(forward?.members)
+  })
+
+  it.each([
+    {
+      selfTrigger: {
+        [enums.ActionIdType.SkillEnhance]: 3,
+        [enums.ActionIdType.MSkillEnhance]: 3,
+        [enums.ActionIdType.ASkillEnhance]: 3,
+      },
+      expected: 3,
+    },
+    { selfTrigger: { [enums.ActionIdType.MSkillEnhance]: 3, [enums.ActionIdType.ASkillEnhance]: 3 }, expected: 3 },
+    { selfTrigger: { [enums.ActionIdType.MSkillEnhance]: 1, [enums.ActionIdType.ASkillEnhance]: 2 }, expected: 3 },
+    { selfTrigger: { [enums.ActionIdType.ASkillEnhance]: 2, [enums.ActionIdType.MSkillEnhance]: 1 }, expected: 3 },
+    { selfTrigger: { [enums.ActionIdType.SkillEnhance]: 1, [enums.ActionIdType.MSkillEnhance]: 1 }, expected: 1 },
+    { selfTrigger: { [enums.ActionIdType.MSkillEnhance]: 1, [enums.ActionIdType.SkillEnhance]: 1 }, expected: 1 },
+  ])('強化3回で $selfTrigger を指定しても種類別の回数を汎用強化に加算しない', async ({ selfTrigger, expected }) => {
+    const { cards, provider, receiver } = makeSynergyPair(synergyCases[2])
+    provider.p_item = {
+      name: '選択強化',
+      rarity: enums.PItemRarityType.SR,
+      memory: enums.PItemMemoryType.NonMemorizable,
+      actions: [enums.PItemActionType.Enhance],
+      effect: {
+        trigger: { key: enums.EffectTemplateKeyType.LessonStart },
+        body: [{ key: enums.EffectTemplateKeyType.SelectEnhance }],
+        limit: { key: enums.EffectTemplateKeyType.PerProduce, count: 2 },
+      },
+    }
+    const input = makeInput(cards, { selectedCards: [provider.name, receiver.name] })
+    input.scoreSettings.actionCounts = { [enums.ActionIdType.SpLessonDa]: 2 }
+    input.cardCountCustom = { [provider.name]: { selfTrigger } }
+    for (const result of [runManualUnitWasm(input), await runUnitOptimizerWasm(input)]) {
+      const member = result?.members.find((entry) => entry.card.name === receiver.name)
+      expect(member?.supportSynergyDetail[enums.TriggerKeyType.SkillEnhance]).toBe(expected)
+      expect(member?.supportSynergy).toBe(1000 * expected)
     }
   })
 
-  it('Dance SP3回で実カードの提供元と受け手を基礎点上位30枚の外から残す', () => {
-    const input = makeSynergyInput(AllCards)
-    const schedule = { ...emptySchedule, effectiveCounts: { [enums.ActionIdType.SpLessonDa]: 3 } }
-    const candidates = prepareCandidates(input, schedule)
-    const names = ['ふわふわでワクワク', 'いつも頑張ってるね。']
-    for (const name of names)
-      expect(candidates.slice(0, 30).map((candidate) => candidate.card.name)).not.toContain(name)
-    expect(selectSynergyCandidates(candidates, 30).map((candidate) => candidate.card.name)).toEqual(
-      expect.arrayContaining(names),
-    )
-    expect(createRentalPool(input, schedule, new Set(), 30).map((candidate) => candidate.card.name)).toEqual(
-      expect.arrayContaining(names),
-    )
+  it.each([
+    { testCase: synergyCases[1], action: enums.ActionIdType.MSkillAcquire, count: 0 },
+    { testCase: synergyCases[3], action: enums.ActionIdType.MSkillDelete, count: 1 },
+    { testCase: synergyCases[3], action: enums.ActionIdType.ASkillDelete, count: 1 },
+  ])('$action を$count回にしても汎用の連携は1回のまま', async ({ testCase, action, count }) => {
+    const { cards, provider, receiver } = makeSynergyPair(testCase)
+    if (testCase.event === enums.EventEffectType.SkillCard) provider.skill_card = testSkillCard
+    const input = makeInput(cards, {
+      selectedCards: [provider.name, receiver.name],
+      excludeContestSkillCards: false,
+    })
+    input.cardCountCustom = { [provider.name]: { selfTrigger: { [action]: count } } }
+    for (const result of [runManualUnitWasm(input), await runUnitOptimizerWasm(input)]) {
+      const member = result?.members.find((entry) => entry.card.name === receiver.name)
+      expect(member?.supportSynergyDetail[testCase.trigger]).toBe(1)
+      expect(member?.supportSynergy).toBe(1000)
+    }
   })
 
-  it('イベント提供の無効化・提供回数ゼロ・受け手上限消費済みなら保護しない', () => {
-    const testCase = synergyCases[3]
-    const { cards } = makeSynergyPair(testCase, { max_count: 1 })
-    const input = makeSynergyInput(cards)
-    const disabled = prepareCandidates(
-      { ...input, scoreSettings: { ...input.scoreSettings, includeSelfTrigger: false } },
-      emptySchedule,
-    )
-    const zero = prepareCandidates(
-      { ...input, cardCountCustom: { 提供元: { selfTrigger: { [testCase.action]: 0 } } } },
-      emptySchedule,
-    )
-    const consumed = prepareCandidates(input, { ...emptySchedule, effectiveCounts: { [testCase.action]: 1 } })
-    for (const candidates of [disabled, zero, consumed])
-      expect(getCandidatesWithSynergy(candidates, 10, {})).toEqual([])
-  })
-
-  it('Pアイテム無効化時はその行動から受け手を保護しない', () => {
-    const { receiver, cards } = makeSynergyPair(synergyCases[3])
-    const pItemProvider = makeCard('Pアイテム提供元', {
-      p_item: {
-        name: '削除',
+  it.each([
+    {
+      testCase: synergyCases[2],
+      mentalAction: enums.ActionIdType.MSkillEnhance,
+      mentalTrigger: enums.TriggerKeyType.MSkillEnhance,
+      mentalAbility: enums.AbilityNameKeyType.MSkillEnhance,
+    },
+    {
+      testCase: synergyCases[3],
+      mentalAction: enums.ActionIdType.MSkillDelete,
+      mentalTrigger: enums.TriggerKeyType.MSkillDelete,
+      mentalAbility: enums.AbilityNameKeyType.MSkillDelete,
+    },
+  ])(
+    '$testCase.label は汎用1回とメンタル2回を合算し、調整した合計に内訳を加算しない',
+    async ({ testCase, mentalAction, mentalTrigger, mentalAbility }) => {
+      const { cards, provider, receiver } = makeSynergyPair(testCase)
+      provider.events = []
+      provider.p_item = {
+        name: '発動時効果のテスト',
         rarity: enums.PItemRarityType.SR,
         memory: enums.PItemMemoryType.NonMemorizable,
-        actions: [enums.PItemActionType.Delete],
-      },
+        provided_action_ids: { [testCase.action]: 1, [mentalAction]: 2 },
+      }
+      receiver.abilities.push({
+        ...receiver.abilities[0],
+        name_key: mentalAbility,
+        trigger_key: mentalTrigger,
+      })
+      const input = makeInput(cards, { selectedCards: [provider.name, receiver.name] })
+      for (const expected of [3, 1]) {
+        for (const result of [runManualUnitWasm(input), await runUnitOptimizerWasm(input)]) {
+          const member = result?.members.find((entry) => entry.card.name === receiver.name)
+          expect(member?.supportSynergyDetail).toEqual({
+            [testCase.trigger]: expected,
+            [mentalTrigger]: 2,
+          })
+          expect(member?.supportSynergy).toBe((expected + 2) * 1000)
+        }
+        input.cardCountCustom = { [provider.name]: { selfTrigger: { [testCase.action]: 1 } } }
+      }
+    },
+  )
+
+  it('スキルカード削除とトラブル削除は指定した方の連携だけを無効にする', async () => {
+    const { cards, provider, receiver } = makeSynergyPair(synergyCases[3])
+    provider.events[0].effect_type = enums.EventEffectType.TroubleDelete
+    receiver.abilities.push({
+      ...receiver.abilities[0],
+      trigger_key: enums.TriggerKeyType.TroubleDelete,
+      values: { '0': '500' },
     })
-    const input = makeSynergyInput([...cards.filter((card) => card.name !== '提供元'), pItemProvider])
-    const enabled = prepareCandidates(input, emptySchedule)
-    expect(selectSynergyCandidates(enabled, 10).map((candidate) => candidate.card.name)).toContain(receiver.name)
-    const disabled = prepareCandidates(
-      { ...input, scoreSettings: { ...input.scoreSettings, includePItem: false } },
-      emptySchedule,
-    )
-    expect(getCandidatesWithSynergy(disabled, 10, {})).toEqual([])
+    const input = makeInput(cards)
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(1900)
+    input.cardCountCustom = { [provider.name]: { selfTrigger: { [enums.ActionIdType.Delete]: 0 } } }
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(900)
+    input.cardCountCustom = { [provider.name]: { selfTrigger: { [enums.ActionIdType.TroubleDelete]: 0 } } }
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(1400)
   })
 
-  it('自身の提供だけでは受け手を保護しない', () => {
+  it('DaのSP条件を満たす残り枠で連携の2枚を同時に採用できるか判定する', async () => {
+    const { cards } = makeSynergyPair(synergyCases[3])
+    for (const card of cards.slice(0, 5)) {
+      card.type = enums.CardType.Dance
+      card.parameter_type = enums.ParameterType.Dance
+      card.abilities = [
+        {
+          name_key: enums.AbilityNameKeyType.SpLessonRate,
+          trigger_key: enums.TriggerKeyType.DaSpLessonRate,
+          values: { '0': '10' },
+          is_percentage: true,
+          skip_calculation: true,
+        },
+      ]
+    }
+    const input = makeInput(cards, { spConstraint: { vocal: 0, dance: 4, visual: 0 } })
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(1400)
+    input.settings.spConstraint.dance = 5
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(600)
+  })
+
+  it('イベント無効・提供回数ゼロ・受け手の上限消費済みなら連携を加算しない', async () => {
+    const testCase = synergyCases[3]
+    const { cards, provider } = makeSynergyPair(testCase, { max_count: 1 })
+    const disabled = makeInput(cards)
+    disabled.scoreSettings.includeSelfTrigger = false
+    const zero = makeInput(cards)
+    zero.cardCountCustom = { [provider.name]: { selfTrigger: { [testCase.action]: 0 } } }
+    const consumed = makeInput(cards)
+    consumed.scoreSettings.actionCounts = { [testCase.action]: 1 }
+    for (const input of [disabled, zero, consumed]) {
+      const result = await runUnitOptimizerWasm(input)
+      expect(result?.members.map((member) => member.card.name)).not.toContain(provider.name)
+      expect(result?.members.every((member) => member.supportSynergy === 0)).toBe(true)
+    }
+  })
+
+  it('Pアイテムを無効にすると削除アクションによる連携がなくなる', async () => {
+    const { cards, provider, receiver } = makeSynergyPair(synergyCases[3])
+    provider.events = []
+    provider.p_item = {
+      name: '削除',
+      rarity: enums.PItemRarityType.SR,
+      memory: enums.PItemMemoryType.NonMemorizable,
+      actions: [enums.PItemActionType.Delete],
+    }
+    const input = makeInput(cards)
+    const enabled = await runUnitOptimizerWasm(input)
+    expect(enabled?.members.find((member) => member.card.name === receiver.name)?.supportSynergy).toBe(1000)
+    input.scoreSettings.includePItem = false
+    const disabled = await runUnitOptimizerWasm(input)
+    expect(disabled?.totalScore).toBe(600)
+  })
+
+  it('自身の提供アクションを他カードからの連携に含めない', () => {
     const { provider, receiver } = makeSynergyPair(synergyCases[3])
-    const input = makeSynergyInput([{ ...receiver, events: provider.events }])
-    expect(getCandidatesWithSynergy(prepareCandidates(input, emptySchedule), 10, {})).toEqual([])
+    const input = makeInput([{ ...receiver, events: provider.events }], { selectedCards: [receiver.name] })
+    expect(runManualUnitWasm(input)?.members[0]?.supportSynergy).toBe(0)
   })
 
-  it('固定提供元と手動レンタル提供元からの連携を通常の受け手へ反映する', () => {
-    const { cards, provider } = makeSynergyPair(synergyCases[3])
-    const input = makeSynergyInput(cards)
-    const candidates = prepareCandidates(input, emptySchedule)
-    const fixed = candidates.filter((candidate) => candidate.card.name === provider.name)
-    const free = candidates.filter((candidate) => candidate.card.name !== provider.name)
-    for (const settings of [
-      input.settings,
-      { ...input.settings, lockedCards: [provider.name], rentalCardName: provider.name },
-    ]) {
-      expect(
-        selectSynergyCandidates(free, 10, { settings, fixedCandidates: fixed, normalCandidates: free }).map(
-          (candidate) => candidate.card.name,
-        ),
-      ).toContain('受け手')
-    }
+  it.each([false, true])('提供元の固定枠がレンタルかどうかにかかわらず連携する（レンタル %s）', async (isRental) => {
+    const { cards, provider, receiver } = makeSynergyPair(synergyCases[3])
+    const input = makeInput(cards, { lockedCards: [provider.name], rentalCardName: isRental ? provider.name : null })
+    const result = await runUnitOptimizerWasm(input)
+    expect(result?.members.find((member) => member.card.name === provider.name)?.isRental).toBe(isRental)
+    expect(result?.members.find((member) => member.card.name === receiver.name)?.supportSynergy).toBe(1000)
   })
 
-  it('レンタル受け手へ別のレンタル提供元を重ねず、通常提供元だけを使う', () => {
-    const { cards } = makeSynergyPair(synergyCases[3])
-    const candidates = prepareCandidates(makeSynergyInput(cards), emptySchedule)
-    const receiver = candidates.filter((candidate) => candidate.card.name === '受け手')
-    const provider = candidates.filter((candidate) => candidate.card.name === '提供元')
-    expect(
-      getCandidatesWithSynergy(receiver, 10, {
-        rentalSelection: true,
-        normalCandidates: [],
-        rentalCandidates: provider,
-      }),
-    ).toEqual([])
-    expect(getCandidatesWithSynergy(receiver, 10, { rentalSelection: true, normalCandidates: provider })).toEqual(
-      receiver,
-    )
-  })
+  it('未所持の提供元はレンタルで連携できるが、受け手まで未所持なら両方を採用できない', async () => {
+    const { cards, provider, receiver } = makeSynergyPair(synergyCases[3])
+    const input = makeInput(cards)
+    input.cardUncaps[provider.name] = enums.UncapType.NotOwned
+    const result = await runUnitOptimizerWasm(input)
+    expect(result?.members.find((member) => member.card.name === provider.name)?.isRental).toBe(true)
+    expect(result?.members.find((member) => member.card.name === receiver.name)?.supportSynergy).toBe(1000)
 
-  it('未所持の提供元はレンタル1枠として通常の受け手を保護する', async () => {
-    const { cards } = makeSynergyPair(synergyCases[3])
-    const input = {
-      ...makeSynergyInput(cards, {
-        exhaustiveCandidateLimit: 10,
-        typeCountMax: { vocal: 6, dance: 6, visual: 6 },
-      }),
-      cardUncaps: Object.fromEntries(
-        cards.map((card) => [card.name, card.name === '提供元' ? enums.UncapType.NotOwned : enums.UncapType.Four]),
-      ),
-    }
-    input.scoreSettings.useFixedUncap = false
-    const normal = prepareCandidates(input, emptySchedule)
-    expect(normal.map((candidate) => candidate.card.name)).not.toContain('提供元')
-    const rentals = createRentalPool(input, emptySchedule, new Set(), 10)
-    const pool = selectSynergyCandidates(normal, 10, {
-      settings: input.settings,
-      normalCandidates: normal,
-      rentalCandidates: rentals,
-    })
-    expect(pool.map((candidate) => candidate.card.name)).toContain('受け手')
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
-    expect(result?.members.find((member) => member.card.name === '提供元')?.isRental).toBe(true)
-    expect(result?.members.map((member) => member.card.name)).toContain('受け手')
-  })
-
-  it('空き枠・タイプ上限・SP必要枠に収まらない連携は保護しない', () => {
-    const { cards } = makeSynergyPair(synergyCases[3])
-    const input = makeSynergyInput(cards)
-    const candidates = prepareCandidates(input, emptySchedule)
-    const partners = candidates.filter((candidate) => ['提供元', '受け手'].includes(candidate.card.name))
-    const filler = candidates.filter((candidate) => candidate.card.name.startsWith('基礎点上位'))
-    const contexts = [
-      { fixedCandidates: filler.slice(0, 5) },
-      { settings: { ...input.settings, typeCountMin: { vocal: 0, dance: 0, visual: 5 } } },
-      { settings: { ...input.settings, typeCountMax: { ...input.settings.typeCountMax, vocal: 1 } } },
-      { settings: { ...input.settings, spConstraint: { vocal: 5, dance: 0, visual: 0 } } },
-    ]
-    for (const context of contexts)
-      expect(getCandidatesWithSynergy(partners, 10, { normalCandidates: partners, ...context })).toEqual([])
-  })
-
-  it('仮想供給を最大5枚に抑え、同名の通常・レンタル提供元を重複加算しない', () => {
-    const pairA = makeSynergyPair(synergyCases[3])
-    const pairB = makeSynergyPair(synergyCases[4])
-    const receiverA = {
-      ...pairA.receiver,
-      name: '受け手A',
-      abilities: pairA.receiver.abilities.map((ability) => ({ ...ability, values: { '0': '100' } })),
-    }
-    const receiverB = {
-      ...pairB.receiver,
-      name: '受け手B',
-      abilities: pairB.receiver.abilities.map((ability) => ({ ...ability, values: { '0': '550' } })),
-    }
-    const providers = Array.from({ length: 6 }, (_, index) => ({ ...pairA.provider, name: `提供元A${index}` }))
-    const input = makeSynergyInput([...providers, { ...pairB.provider, name: '提供元B' }, receiverA, receiverB])
-    const candidates = prepareCandidates(input, emptySchedule)
-    const receivers = candidates.filter((candidate) => candidate.card.name.startsWith('受け手'))
-    const partners = candidates.filter((candidate) => candidate.card.name.startsWith('提供元'))
-    expect(
-      getCandidatesWithSynergy(receivers, 1, { normalCandidates: partners, rentalCandidates: partners }).map(
-        (candidate) => candidate.card.name,
-      ),
-    ).toEqual(['受け手B'])
-    const onlyA = partners.filter((candidate) => candidate.card.name === '提供元A0')
-    const weakerB = receivers.map((candidate) =>
-      candidate.card.name === '受け手B'
-        ? {
-            ...candidate,
-            synergyAbilities: candidate.synergyAbilities.map((ability) => ({ ...ability, parsedValue: 150 })),
-          }
-        : candidate,
-    )
-    expect(
-      getCandidatesWithSynergy(weakerB, 1, {
-        normalCandidates: [...onlyA, partners.find((candidate) => candidate.card.name === '提供元B')!],
-        rentalCandidates: onlyA,
-      }).map((candidate) => candidate.card.name),
-    ).toEqual(['受け手B'])
-  })
-
-  it('候補上限が小さくても両側を残し、同点は入力順に依存しない', () => {
-    const { cards } = makeSynergyPair(synergyCases[3])
-    const candidates = prepareCandidates(makeSynergyInput(cards), emptySchedule)
-    const selected = selectSynergyCandidates(candidates, 2)
-    expect(selected.map((candidate) => candidate.card.name)).toEqual(expect.arrayContaining(['提供元', '受け手']))
-    expect(selectSynergyCandidates([...candidates].reverse(), 2)).toEqual(selected)
-    expect(selectSynergyCandidates(candidates, 0)).toEqual([])
-  })
-
-  it('最終編成を実点数で選び、仮想加点を二重計上しない', async () => {
-    const { cards } = makeSynergyPair(synergyCases[3])
-    const input = makeSynergyInput(cards, {
-      exhaustiveCandidateLimit: 10,
-      typeCountMax: { vocal: 6, dance: 6, visual: 6 },
-    })
-    const result = await exhaustiveOptimizeAsync(
-      input,
-      () => {},
-      () => false,
-    )
-    expect(result).not.toBeNull()
-    expect(result!.members.map((member) => member.card.name)).toEqual(expect.arrayContaining(['提供元', '受け手']))
-    const manual = evaluateManualUnit({
-      ...input,
-      settings: {
-        ...input.settings,
-        selectedCards: result!.members.map((member) => member.card.name),
-        lockedCards: result!.members.filter((member) => member.isRental).map((member) => member.card.name),
-        rentalCardName: result!.members.find((member) => member.isRental)?.card.name ?? null,
-      },
-    })
-    expect(result!.totalScore).toBe(manual!.totalScore)
-    expect(result!.totalScore).toBe(2000)
-  })
-})
-
-function makeTypeDiversityCards(voCount = 8, viCount = 8): SupportCard[] {
-  const makeTypeCards = (type: enums.ParameterType, count: number) =>
-    Array.from({ length: count }, (_, index) =>
-      makeCard(`${type}${index.toString().padStart(2, '0')}`, {
-        type,
-        parameter_type: type,
-        events: [
-          {
-            release: enums.ReleaseConditionType.Initial,
-            effect_type: enums.EventEffectType.ParamBoost,
-            param_type: type,
-            param_value: 100 - index,
-            title: '基礎点',
-          },
-        ],
-        abilities:
-          type === enums.ParameterType.Dance
-            ? [
-                {
-                  name_key: enums.AbilityNameKeyType.SpLessonEnd,
-                  trigger_key: enums.TriggerKeyType.DaSpLessonEnd,
-                  parameter_type: type,
-                  values: { '0': '100' },
-                },
-              ]
-            : [],
-      }),
-    )
-  return [
-    ...makeTypeCards(enums.ParameterType.Vocal, voCount),
-    ...makeTypeCards(enums.ParameterType.Visual, viCount),
-    ...makeTypeCards(enums.ParameterType.Dance, 35),
-  ]
-}
-
-const daEightSchedule = { ...emptySchedule, effectiveCounts: { [enums.ActionIdType.SpLessonDa]: 8 } }
-
-describe('共通評価点とタイプ別最低5枚の候補選定', () => {
-  it('単体点・与える点・受ける点を合算し、各項目単独では下位のカードも上位へ選ぶ', () => {
-    const deletePair = makeSynergyPair(synergyCases[3])
-    const changePair = makeSynergyPair(synergyCases[4])
-    const hybrid = {
-      ...deletePair.receiver,
-      name: '両方向の連携',
-      events: [
-        ...changePair.provider.events,
-        {
-          release: enums.ReleaseConditionType.Initial,
-          effect_type: enums.EventEffectType.ParamBoost,
-          param_type: enums.ParameterType.Vocal,
-          param_value: 50,
-          title: '基礎点',
-        },
-      ],
-      abilities: deletePair.receiver.abilities.map((ability) => ({ ...ability, values: { '0': '100' } })),
-    }
-    const competitor = makeCard('単体点1100', {
-      events: [
-        {
-          release: enums.ReleaseConditionType.Initial,
-          effect_type: enums.EventEffectType.ParamBoost,
-          param_type: enums.ParameterType.Vocal,
-          param_value: 1100,
-          title: '基礎点',
-        },
-      ],
-    })
-    const input = makeSynergyInput([
-      hybrid,
-      { ...deletePair.provider, name: '削除の提供元' },
-      { ...changePair.receiver, name: 'チェンジの受け手' },
-      competitor,
-    ])
-    const candidates = prepareCandidates(input, emptySchedule)
-    const ranked = rankSynergyCandidates(candidates)
-    expect(ranked[0]).toMatchObject({
-      candidate: { card: { name: hybrid.name }, baseScore: 50 },
-      providedScore: 1000,
-      receivedScore: 100,
-      selectionScore: 1150,
-    })
-    expect(selectSynergyCandidates(candidates, 1).map((candidate) => candidate.card.name)).toEqual([hybrid.name])
-  })
-
-  it('HIFのDa8レッスンで上位30枚がDaだけでも、通常・レンタル候補へVo・Vi各5枚を残す', () => {
-    const input = makeSynergyInput(makeTypeDiversityCards())
-    input.scoreSettings.scenario = enums.ScenarioType.Hif
-    input.scoreSettings.difficulty = enums.DifficultyType.None
-    const candidates = prepareCandidates(input, daEightSchedule)
-    expect(candidates.slice(0, 30).every((candidate) => candidate.card.type === enums.CardType.Dance)).toBe(true)
-    for (const pool of [
-      selectSynergyCandidates(candidates, 30, { settings: input.settings }),
-      createRentalPool(input, daEightSchedule, new Set(), 30),
-    ]) {
-      expect(pool).toHaveLength(30)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Vocal)).toHaveLength(5)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Visual)).toHaveLength(5)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Dance)).toHaveLength(20)
-      expect(new Set(pool.map((candidate) => candidate.card.name)).size).toBe(30)
-      expect(pool.map((candidate) => candidate.card.name)).toContain('vocal04')
-      expect(pool.map((candidate) => candidate.card.name)).not.toContain('vocal05')
-    }
-  })
-
-  it('タイプ別最低5枚にも連携込みの順位を使う', () => {
-    const { provider, receiver } = makeSynergyPair(synergyCases[3])
-    const input = makeSynergyInput([
-      ...makeTypeDiversityCards(),
-      { ...provider, name: '削除提供', type: enums.CardType.Dance, parameter_type: enums.ParameterType.Dance },
-      { ...receiver, name: '低単体点Vo' },
-    ])
-    const candidates = prepareCandidates(input, daEightSchedule)
-    for (const pool of [
-      selectSynergyCandidates(candidates, 30),
-      createRentalPool(input, daEightSchedule, new Set(), 30),
-    ]) {
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Vocal)).toHaveLength(5)
-      expect(pool.map((candidate) => candidate.card.name)).toContain('低単体点Vo')
-      expect(pool.map((candidate) => candidate.card.name)).not.toContain('vocal04')
-    }
-  })
-
-  it('タイプ不足の余り枠を全体順位へ戻し、強いAssistも候補へ入れる', () => {
-    const assist = makeCard('強いAssist', {
-      type: enums.CardType.Assist,
-      events: [
-        {
-          release: enums.ReleaseConditionType.Initial,
-          effect_type: enums.EventEffectType.ParamBoost,
-          param_type: enums.ParameterType.Vocal,
-          param_value: 1000,
-          title: '基礎点',
-        },
-      ],
-    })
-    const input = makeSynergyInput([...makeTypeDiversityCards(2, 2), assist])
-    const candidates = prepareCandidates(input, daEightSchedule)
-    for (const pool of [
-      selectSynergyCandidates(candidates, 30),
-      createRentalPool(input, daEightSchedule, new Set(), 30),
-    ]) {
-      expect(pool).toHaveLength(30)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Vocal)).toHaveLength(2)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Visual)).toHaveLength(2)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Dance)).toHaveLength(25)
-      expect(pool.map((candidate) => candidate.card.name)).toContain(assist.name)
-    }
-  })
-
-  it('除外・許可タイプ・未所持を守り、レンタルは4凸で各タイプを確保する', () => {
-    const cards = makeTypeDiversityCards()
-    const input = {
-      ...makeSynergyInput(cards, { allowedTypes: [enums.CardType.Vocal, enums.CardType.Dance] }),
-      excludedCardNames: ['vocal00'],
-      cardUncaps: Object.fromEntries(
-        cards.map((card) => [card.name, card.name === 'vocal01' ? enums.UncapType.NotOwned : enums.UncapType.Zero]),
-      ),
-    }
-    input.scoreSettings.useFixedUncap = false
-    const candidates = prepareCandidates(input, daEightSchedule)
-    const normal = selectSynergyCandidates(candidates, 30, { settings: input.settings })
-    const rental = createRentalPool(input, daEightSchedule, new Set(), 30)
-    for (const pool of [normal, rental]) {
-      expect(pool).toHaveLength(30)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Vocal)).toHaveLength(5)
-      expect(pool.some((candidate) => candidate.card.type === enums.CardType.Visual)).toBe(false)
-      expect(pool.some((candidate) => candidate.card.name === 'vocal00')).toBe(false)
-    }
-    expect(normal.some((candidate) => candidate.card.name === 'vocal01')).toBe(false)
-    expect(rental.some((candidate) => candidate.card.name === 'vocal01')).toBe(true)
-    expect(rental.every((candidate) => candidate.uncap === enums.UncapType.Four)).toBe(true)
-  })
-
-  it('SP必要候補を30枚の中へ確保し、タイプ別候補を後から上限外へ追加しない', () => {
-    const spCards = Array.from({ length: 3 }, (_, index) =>
-      makeCard(`低単体点DaSP${index}`, {
-        type: enums.CardType.Dance,
-        parameter_type: enums.ParameterType.Dance,
-        abilities: [
-          {
-            name_key: enums.AbilityNameKeyType.SpLessonRate,
-            trigger_key: enums.TriggerKeyType.DaSpLessonRate,
-            values: { '0': '10' },
-            is_percentage: true,
-            skip_calculation: true,
-          },
-        ],
-      }),
-    )
-    const input = makeSynergyInput([...makeTypeDiversityCards(), ...spCards], {
-      spConstraint: { vocal: 0, dance: 3, visual: 0 },
-    })
-    const candidates = prepareCandidates(input, daEightSchedule)
-    for (const pool of [
-      selectSynergyCandidates(candidates, 30, { settings: input.settings }),
-      createRentalPool(input, daEightSchedule, new Set(), 30),
-    ]) {
-      expect(pool).toHaveLength(30)
-      expect(pool.filter((candidate) => candidate.spCategory === enums.SpCategoryType.Dance)).toHaveLength(3)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Vocal)).toHaveLength(5)
-      expect(pool.filter((candidate) => candidate.card.type === enums.CardType.Visual)).toHaveLength(5)
-    }
-  })
-
-  it('10枚の既存上限では各タイプ3枚を確保し、同点・入力順・空集合でも決定的に選ぶ', () => {
-    const input = makeSynergyInput(makeTypeDiversityCards())
-    const candidates = prepareCandidates(input, daEightSchedule)
-    const pool = selectSynergyCandidates(candidates, 10)
-    expect(pool).toHaveLength(10)
-    for (const type of Object.values(enums.ParameterType))
-      expect(pool.filter((candidate) => candidate.card.type === type).length).toBeGreaterThanOrEqual(3)
-    expect(selectSynergyCandidates([...candidates].reverse(), 10)).toEqual(pool)
-    expect(selectSynergyCandidates([], 30)).toEqual([])
-  })
-
-  it('単体点の高いカードを連携の弱いカードより優先し、見込み点を単体点へ書き戻さない', () => {
-    const { cards } = makeSynergyPair(synergyCases[3], { values: { '0': '20' } })
-    const input = makeSynergyInput(cards)
-    const candidates = prepareCandidates(input, emptySchedule)
-    const before = candidates.map((candidate) => candidate.baseScore)
-    const pool = selectSynergyCandidates(candidates, 5)
-    expect(pool.every((candidate) => candidate.card.name.startsWith('基礎点上位'))).toBe(true)
-    expect(candidates.map((candidate) => candidate.baseScore)).toEqual(before)
+    input.cardUncaps[receiver.name] = enums.UncapType.NotOwned
+    expect((await runUnitOptimizerWasm(input))?.totalScore).toBe(600)
   })
 })

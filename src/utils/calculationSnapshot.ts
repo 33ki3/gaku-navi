@@ -4,7 +4,6 @@
  * 計算開始時点の条件をコピーして保持し、比較用の変更は元の条件へ戻さずに
  * 新しい条件として返す。複数条件を比べても、前の条件が次へ混ざらない
  */
-import * as constant from '../constant'
 import * as data from '../data'
 import type {
   CalculationSnapshot,
@@ -24,8 +23,10 @@ import type {
 import * as enums from '../types/enums'
 import type { UnitSimulatorSettings } from '../types/unit'
 import type { OptimizeInput } from '../types/unitOptimizer'
-import { isActionCountRecord, isActionId, isEnumArray, isParameterValues } from './domainValueValidation'
+import { getProvidedActionsWasm } from './calculator/cardScoringWasm'
+import { isActionId, isExactParameterValues } from './domainValueValidation'
 import { updateHifLessonMain } from './hifScheduleHelpers'
+import { getPItemBoostAction } from './pItemResolver'
 import {
   isValidScheduleSelections,
   normalizeScoreSettingsDerived,
@@ -35,8 +36,8 @@ import {
 import { isScoreSettings } from './scoreSettingsValidation'
 import { isUnitSimulatorSettings } from './settingsValidation'
 import { isCardCountCustom, isUncapRecord } from './storageCollectionValidation'
-import { getProvidedActions } from './supportSynergy'
-import { isEnumValue, isFiniteNumber } from './valueValidation'
+import { cloneUnitSettings } from './unitSimulatorSettings'
+import { isEnumValue, isNonNegativeSafeInteger, isRecord } from './valueValidation'
 
 /**
  * 計算に使う値をコピーして、開始時点の条件として固定する
@@ -45,13 +46,31 @@ import { isEnumValue, isFiniteNumber } from './valueValidation'
  * @returns 呼び出し元と値を共有しない計算条件
  */
 export function createCalculationSnapshot(input: CalculationSnapshotInput): CalculationSnapshot {
-  // 計算開始時点の設定・凸数・回数調整をコピーし、
-  // 後から画面が変わっても計算条件を変えない
+  return copySnapshotWithCardSettings(
+    input,
+    { ...input.cardUncaps },
+    prepareCardCounts(input.cardCountCustom, input.cardByName) ?? {},
+  )
+}
+
+/**
+ * 初期条件と比較条件で同じ項目を複製し、検証済みのカード別設定をそのまま使う
+ *
+ * @param input - 元の計算条件
+ * @param cardUncaps - この条件用に複製した凸数
+ * @param cardCountCustom - この条件用に検証・複製した回数調整
+ * @returns 元の設定から独立した計算条件
+ */
+function copySnapshotWithCardSettings(
+  input: CalculationSnapshotInput,
+  cardUncaps: Record<string, enums.UncapType>,
+  cardCountCustom: CardCountCustom,
+): CalculationSnapshot {
   return {
     scoreSettings: cloneScoreSettings(input.scoreSettings),
     unitSettings: cloneUnitSettings(input.unitSettings),
-    cardUncaps: { ...input.cardUncaps },
-    cardCountCustom: sanitizeCardCountCustomForCalculation(input.cardCountCustom, input.cardByName),
+    cardUncaps,
+    cardCountCustom,
     allCards: [...input.allCards],
     cardByName: new Map(input.cardByName),
   }
@@ -86,7 +105,7 @@ export function createOptimizeInput(snapshot: CalculationSnapshot): OptimizeInpu
 export function validateScoreSettingsForCalculation(settings: unknown): ScoreSettings | null {
   // プリセットやインポート値は、計算へ渡す直前に
   // 保存形式とフォームの制約をもう一度確認する
-  if (!isScoreSettings(settings)) return null
+  if (!isScoreSettings(settings) || !isValidScoreSettings(settings, {})) return null
 
   // 保存値に含まれる画面非表示の合算値は使わず、フォームにあるアクションだけを取り出す
   const actionCounts: ActionCounts = {}
@@ -98,20 +117,9 @@ export function validateScoreSettingsForCalculation(settings: unknown): ScoreSet
     actionCounts[id] = count
   }
 
-  const candidate: ScoreSettings = {
-    // 後で合計値を作り直せるよう、配列や入れ子の値はすべてコピーする
-    ...settings,
-    actionCounts,
-    scheduleSelections: { ...settings.scheduleSelections },
-    parameterBonusBase: { ...settings.parameterBonusBase },
-    customParamBonusRows: settings.customParamBonusRows.map((row) => ({ ...row })),
-    customClassBonus: { ...settings.customClassBonus },
-    customNonBonusGain: { ...settings.customNonBonusGain },
-    hifExamRatios: settings.hifExamRatios.map((row) => ({ ...row })),
-  }
-
-  // シナリオ別スケジュールとフォームの値を検証し、通過した設定だけ合計値を整える
-  return isValidScoreSettings(candidate, {}) ? normalizeScoreSettingsDerived(candidate) : null
+  // 表示対象だけで派生値を計算し、手動入力の退避値も含めて一度だけ複製する
+  const normalized = normalizeScoreSettingsDerived({ ...settings, actionCounts })
+  return cloneScoreSettings(normalized, actionCounts)
 }
 
 /**
@@ -131,13 +139,13 @@ export function applyCalculationVariant(
   // 基準条件から一時条件を作り、設定を検証して不正な比較条件を除外する
   const nextScoreSettings = patch.scoreSettings
     ? mergeScoreSettingsVariant(snapshot.scoreSettings, patch.scoreSettings)
-    : cloneScoreSettings(snapshot.scoreSettings)
+    : snapshot.scoreSettings
   if (nextScoreSettings === null) return null
 
-  // 編成条件もコピーし、指定されたカード名が現在のカード一覧にあることを確認する
+  // 編成条件は指定されたカード名も検証し、最後にほかの条件とまとめて複製する
   const nextUnitSettings = patch.unitSettings
     ? mergeUnitSettingsVariant(snapshot.unitSettings, patch.unitSettings, snapshot.cardByName)
-    : cloneUnitSettings(snapshot.unitSettings)
+    : snapshot.unitSettings
   if (nextUnitSettings === null) return null
 
   // 凸数は既存値をコピーし、指定されたカードだけを差し替える
@@ -153,34 +161,21 @@ export function applyCalculationVariant(
     Object.assign(nextCardUncaps, patch.cardUncaps)
   }
 
-  // カード別回数は形・値・カード名を検証してから、現在の設定へ重ねる
-  const nextCardCountCustom = cloneCardCountCustom(snapshot.cardCountCustom)
-  if (patch.cardCountCustom !== undefined) {
-    if (
-      !isCardCountCustom(patch.cardCountCustom) ||
-      !isValidCardCountCustom(patch.cardCountCustom, snapshot.cardByName) ||
-      !hasKnownCardNames(patch.cardCountCustom, snapshot.cardByName)
-    ) {
-      return null
-    }
-    Object.assign(nextCardCountCustom, cloneCardCountCustom(patch.cardCountCustom))
-  }
+  // 一時入力は不正な項目が1つでもあれば拒否し、保存値は有効な部分だけを使う
+  const nextCardCountCustom = prepareCardCounts(snapshot.cardCountCustom, snapshot.cardByName, patch.cardCountCustom)
+  if (nextCardCountCustom === null) return null
 
-  // すべての入力を新しい条件へまとめ、元の条件を変更せず返す
-  return createCalculationSnapshot({
-    scoreSettings: nextScoreSettings,
-    unitSettings: nextUnitSettings,
-    cardUncaps: nextCardUncaps,
-    cardCountCustom: nextCardCountCustom,
-    allCards: snapshot.allCards,
-    cardByName: snapshot.cardByName,
-  })
+  return copySnapshotWithCardSettings(
+    { ...snapshot, scoreSettings: nextScoreSettings, unitSettings: nextUnitSettings },
+    nextCardUncaps,
+    nextCardCountCustom,
+  )
 }
 
 /**
  * 点数設定へ一時変更を適用し、検証済みの設定を作る
  *
- * 配列や入れ子の値はコピーしてから差し替え、元の条件と一時条件で値を共有しない
+ * この処理で変更する回数と週選択を先にコピーし、読み取り専用の値は最終出力時に複製する
  * 自動計算で使う派生値は、最後に現在の設定から再計算する
  *
  * @param base - 一時変更を適用する前の点数設定
@@ -191,26 +186,17 @@ function mergeScoreSettingsVariant(base: ScoreSettings, patch: ScoreSettingsVari
   // 自動・手動の切り替えで復元した値を基準にし、明示された入力はその後で優先する
   const transitionedBase =
     patch.useScheduleLimits === undefined ? base : setScoreSettingsScheduleLimits(base, patch.useScheduleLimits)
-  // 単純な値は一時変更で上書きし、配列や入れ子の値は新しく作る
+  // 回数と週選択は差分だけを上書きし、その他の項目は指定された値を使う
   const candidate: ScoreSettings = {
-    // 単純な値と入れ子の値を分けてコピーし、元の条件へ変更を戻さない
     ...transitionedBase,
     ...patch,
-    parameterBonusBase: patch.parameterBonusBase
-      ? { ...patch.parameterBonusBase }
-      : { ...transitionedBase.parameterBonusBase },
+    parameterBonusBase: patch.parameterBonusBase ?? transitionedBase.parameterBonusBase,
     actionCounts: { ...transitionedBase.actionCounts, ...patch.actionCounts },
     scheduleSelections: { ...transitionedBase.scheduleSelections, ...patch.scheduleSelections },
-    customParamBonusRows: patch.customParamBonusRows
-      ? patch.customParamBonusRows.map((row) => ({ ...row }))
-      : transitionedBase.customParamBonusRows.map((row) => ({ ...row })),
-    customClassBonus: patch.customClassBonus ? { ...patch.customClassBonus } : { ...transitionedBase.customClassBonus },
-    customNonBonusGain: patch.customNonBonusGain
-      ? { ...patch.customNonBonusGain }
-      : { ...transitionedBase.customNonBonusGain },
-    hifExamRatios: patch.hifExamRatios
-      ? patch.hifExamRatios.map((row) => ({ ...row }))
-      : transitionedBase.hifExamRatios.map((row) => ({ ...row })),
+    customParamBonusRows: patch.customParamBonusRows ?? transitionedBase.customParamBonusRows,
+    customClassBonus: patch.customClassBonus ?? transitionedBase.customClassBonus,
+    customNonBonusGain: patch.customNonBonusGain ?? transitionedBase.customNonBonusGain,
+    hifExamRatios: patch.hifExamRatios ?? transitionedBase.hifExamRatios,
   }
 
   // シナリオ切替時は難易度なしをNoneへ寄せ、設定画面にない組み合わせを拒否する
@@ -276,30 +262,23 @@ function mergeUnitSettingsVariant(
   patch: UnitSettingsVariantPatch,
   cardByName: ReadonlyMap<string, SupportCard>,
 ): UnitSimulatorSettings | null {
-  // 配列やVo/Da/Viの値は、一時条件だけが変更できるコピーを作る
+  // ここでは検証だけを行い、配列と3軸の値はスナップショット作成時にまとめて複製する
   const candidate = {
-    // 配列と3軸の値を複製し、計算中の変更を基準条件へ戻さない
     ...base,
     ...patch,
-    allowedTypes: patch.allowedTypes ? [...patch.allowedTypes] : [...base.allowedTypes],
-    spConstraint: patch.spConstraint ? { ...patch.spConstraint } : { ...base.spConstraint },
-    typeCountMin: patch.typeCountMin ? { ...patch.typeCountMin } : { ...base.typeCountMin },
-    typeCountMax: patch.typeCountMax ? { ...patch.typeCountMax } : { ...base.typeCountMax },
-    paramBonusPercent: patch.paramBonusPercent ? { ...patch.paramBonusPercent } : { ...base.paramBonusPercent },
-    lockedCards: patch.lockedCards ? [...patch.lockedCards] : [...base.lockedCards],
-    selectedCards: patch.selectedCards ? [...patch.selectedCards] : [...base.selectedCards],
-    excludedCardNames: patch.excludedCardNames ? [...patch.excludedCardNames] : [...base.excludedCardNames],
-    initialParams: patch.initialParams ? { ...patch.initialParams } : { ...base.initialParams },
+    allowedTypes: patch.allowedTypes ?? base.allowedTypes,
+    spConstraint: patch.spConstraint ?? base.spConstraint,
+    typeCountMin: patch.typeCountMin ?? base.typeCountMin,
+    typeCountMax: patch.typeCountMax ?? base.typeCountMax,
+    paramBonusPercent: patch.paramBonusPercent ?? base.paramBonusPercent,
+    lockedCards: patch.lockedCards ?? base.lockedCards,
+    selectedCards: patch.selectedCards ?? base.selectedCards,
+    excludedCardNames: patch.excludedCardNames ?? base.excludedCardNames,
+    initialParams: patch.initialParams ?? base.initialParams,
   }
 
-  // 形・範囲・カード名を検証し、画面で指定できる条件だけを返す
-  if (
-    !isUnitSimulatorSettings(candidate) ||
-    !isValidUnitSettings(candidate) ||
-    !hasKnownUnitPatchCardNames(patch, cardByName)
-  ) {
-    return null
-  }
+  // SP枚数を含む入力範囲・重複は保存値と同じ規則で検証し、一時指定のカード名をマスタと照合する
+  if (!isUnitSimulatorSettings(candidate) || !hasKnownUnitPatchCardNames(patch, cardByName)) return null
   return candidate
 }
 
@@ -313,10 +292,7 @@ function mergeUnitSettingsVariant(
 function isValidScoreSettings(settings: ScoreSettings, patch: ScoreSettingsVariantPatch): boolean {
   // シナリオと難易度の組み合わせは、画面に存在する組み合わせだけを許可する
   const scoreConfigurationIsValid =
-    (settings.scenario === enums.ScenarioType.Hif || settings.scenario === enums.ScenarioType.Custom
-      ? settings.difficulty === enums.DifficultyType.None
-      : settings.scenario === enums.ScenarioType.Hajime && settings.difficulty === enums.DifficultyType.Legend) &&
-    settings.scenario !== enums.ScenarioType.Nia &&
+    data.SupportedScoreDifficulties[settings.scenario]?.includes(settings.difficulty) === true &&
     (settings.scenario === enums.ScenarioType.Custom) === settings.useCustomMode
 
   // 保持された副属性は表示用に投影して検証し、新規入力には現在の選択肢だけを許可する
@@ -362,7 +338,7 @@ function isValidScoreSettings(settings: ScoreSettings, patch: ScoreSettingsVaria
     settings.scenario === enums.ScenarioType.Hif
   const actionCountPatchIsVisible =
     // 点数設定の回数変更はフォーム表示中のアクションだけを受け付ける
-    patch.actionCounts === undefined || Object.keys(patch.actionCounts).every(isVisibleScoreActionId)
+    patch.actionCounts === undefined || Object.keys(patch.actionCounts).every(data.isVisibleScoreActionId)
 
   return (
     scoreConfigurationIsValid &&
@@ -373,75 +349,12 @@ function isValidScoreSettings(settings: ScoreSettings, patch: ScoreSettingsVaria
     customPatchIsVisible &&
     hifPatchIsVisible &&
     isNonNegativeParameterValues(settings.parameterBonusBase) &&
-    isNonNegativeActionCounts(settings.actionCounts) &&
     settings.customParamBonusRows.length > 0 &&
     settings.customParamBonusRows.every(isNonNegativeParameterValues) &&
     isNonNegativeParameterValues(settings.customClassBonus) &&
     isNonNegativeParameterValues(settings.customNonBonusGain) &&
     settings.hifExamRatios.length === 3 &&
     settings.hifExamRatios.every(isNonNegativeParameterValues)
-  )
-}
-
-/**
- * 最適編成設定の枚数・パラメータ・候補数が許容範囲内か確認する
- *
- * @param settings - 検証対象の最適編成設定
- * @returns 計算へ渡せる値だけで構成されていればtrue
- */
-function isValidUnitSettings(settings: UnitSimulatorSettings): boolean {
-  // SP制約とタイプ別枚数は、6枚編成の枚数として整数かつUNIT_SIZE以下に制限する
-  // タイプ別枚数が編成枚数の範囲内か確認する
-  const countValuesAreValid = (values: ParameterValues) =>
-    hasExactParameterKeys(values) &&
-    Object.values(values).every((value) => Number.isSafeInteger(value) && value >= 0 && value <= constant.UNIT_SIZE)
-  const typeCountRangeIsValid = countValuesAreValid(settings.typeCountMin) && countValuesAreValid(settings.typeCountMax)
-
-  // パラメータボーナスは画面で入力できる上限を超えないようにする
-  const paramBonusIsValid =
-    hasExactParameterKeys(settings.paramBonusPercent) &&
-    Object.values(settings.paramBonusPercent).every(
-      (value) =>
-        isFiniteNumber(value) &&
-        value >= 0 &&
-        value <= constant.PARAMETER_BONUS_PERCENT_MAX &&
-        isStepValue(value, constant.PARAMETER_BONUS_PERCENT_STEP),
-    )
-  // 初期パラメータはゲーム内の初期値上限を超えないようにする
-  const initialParamsAreValid =
-    hasExactParameterKeys(settings.initialParams) &&
-    Object.values(settings.initialParams).every(
-      (value) => Number.isSafeInteger(value) && value >= 0 && value <= constant.INITIAL_PARAMETER_MAX,
-    )
-  // 上限nullはシナリオ既定値を使う指定として許可する
-  const paramCapIsValid =
-    settings.paramCapOverride === null ||
-    (settings.paramCapOverride !== undefined &&
-      Number.isSafeInteger(settings.paramCapOverride) &&
-      settings.paramCapOverride >= constant.PARAM_CAP_MIN &&
-      settings.paramCapOverride <= constant.INITIAL_PARAMETER_MAX)
-  // 総当たり候補数は探索負荷を制御するため、定数の範囲に制限する
-  const candidateLimitIsValid =
-    settings.exhaustiveCandidateLimit !== undefined &&
-    Number.isSafeInteger(settings.exhaustiveCandidateLimit) &&
-    settings.exhaustiveCandidateLimit >= constant.CANDIDATE_LIMIT_MIN &&
-    settings.exhaustiveCandidateLimit <= constant.CANDIDATE_LIMIT_MAX
-
-  return (
-    // 列挙値の重複、枚数、探索負荷、カード名の重複を一括で確認する
-    isEnumArray(settings.allowedTypes, enums.CardType) &&
-    new Set(settings.allowedTypes).size === settings.allowedTypes.length &&
-    countValuesAreValid(settings.spConstraint) &&
-    typeCountRangeIsValid &&
-    paramBonusIsValid &&
-    initialParamsAreValid &&
-    paramCapIsValid &&
-    candidateLimitIsValid &&
-    settings.selectedCards.length <= constant.UNIT_SIZE &&
-    hasUniqueStrings(settings.lockedCards) &&
-    hasUniqueStrings(settings.excludedCardNames) &&
-    hasUniqueNullableStrings(settings.selectedCards) &&
-    (settings.rentalCardName === null || settings.rentalCardName.trim() !== '')
   )
 }
 
@@ -477,146 +390,7 @@ function hasKnownUnitPatchCardNames(
  */
 function isNonNegativeParameterValues(values: ParameterValues): boolean {
   // 3軸が揃った安全な非負整数だけを、フォームの数値として扱う
-  return (
-    isParameterValues(values) && hasExactParameterKeys(values) && Object.values(values).every(isNonNegativeSafeInteger)
-  )
-}
-
-/**
- * アクション回数が有効なActionIdTypeのキーで、すべて0以上か確認する
- *
- * @param value - 検証対象のアクション回数
- * @returns すべての回数が有効ならtrue
- */
-function isNonNegativeActionCounts(value: ActionCounts): boolean {
-  // アクションIDと回数上限は共通の検証処理で確認し、設定経路ごとの判定差をなくす
-  return isActionCountRecord(value) && Object.values(value).every(isNonNegativeSafeInteger)
-}
-
-/**
- * カード別回数調整が、各カードのフォームに表示される項目だけで
- * 構成されているか確認する
- *
- * selfTrigger はカードが提供する表示対象アクション、pItemCount はPアイテムの
- * 発動トリガー1件だけを許可する。カードごとのフォームに存在しないアクションを
- * 直接注入しても計算へ渡さない
- *
- * @param custom - 検証対象のカード別回数調整
- * @param cardByName - 現在利用できるカードを名前から探す表
- * @returns フォームで指定できる回数調整だけならtrue
- */
-function isValidCardCountCustom(custom: CardCountCustom, cardByName: ReadonlyMap<string, SupportCard>): boolean {
-  return Object.entries(custom).every(([cardName, cardCustom]) => {
-    // 保存されたカード名が現行一覧から消えていた場合は、
-    // そのカードの調整を計算から除外する
-    const card = cardByName.get(cardName)
-    if (!card) return false
-
-    const visibleSelfTriggerIds = new Set(
-      // カードが提供するアクションのうち、
-      // 点数設定フォームに表示されるものだけを対象にする
-      Object.keys(getProvidedActions(card)).filter((actionId) => isVisibleScoreActionId(actionId)),
-    )
-    const selfTriggerKeysAreVisible =
-      cardCustom.selfTrigger === undefined ||
-      Object.keys(cardCustom.selfTrigger).every((actionId) => visibleSelfTriggerIds.has(actionId))
-
-    const pItemActionId = card.p_item?.boost ? data.TriggerActionMap[card.p_item.boost.trigger_key] : undefined
-    const pItemKeysAreValid =
-      // Pアイテムは対応するトリガー1種類だけ、かつデータ上の最大回数まで許可する
-      cardCustom.pItemCount === undefined ||
-      (pItemActionId !== undefined &&
-        Object.keys(cardCustom.pItemCount).every((actionId) => actionId === pItemActionId) &&
-        (card.p_item?.boost?.max_count === undefined ||
-          Object.values(cardCustom.pItemCount).every((count) => count <= card.p_item!.boost!.max_count!)))
-
-    const selfTriggerIsValid =
-      cardCustom.selfTrigger === undefined || Object.values(cardCustom.selfTrigger).every(isNonNegativeActionCount)
-    const pItemCountIsValid =
-      cardCustom.pItemCount === undefined || Object.values(cardCustom.pItemCount).every(isNonNegativeActionCount)
-    return selfTriggerKeysAreVisible && pItemKeysAreValid && selfTriggerIsValid && pItemCountIsValid
-  })
-}
-
-/**
- * 点数設定のアクション回数フォームに表示されるIDか確認する
- *
- * @param actionId - 確認するアクションID
- * @returns 点数設定で表示されるIDの場合はtrue
- */
-function isVisibleScoreActionId(actionId: string): boolean {
-  // 計算処理だけが使うアクションIDと、
-  // ユーザーが点数設定で触れるアクションIDを分ける
-  return data.ActionCategoryList.some((category) => category.id === actionId)
-}
-
-/**
- * 設定画面の3軸入力と同じキーだけを持つ値か確認する
- *
- * @param values - 確認するパラメータ値
- * @returns Vo/Da/Viの3軸だけを持つ場合はtrue
- */
-function hasExactParameterKeys(values: ParameterValues): boolean {
-  // 入力元の余分なキーや軸抜けを許さず、Vo/Da/Viの3軸を固定する
-  return Object.keys(values).length === 3 && Object.values(enums.ParameterType).every((key) => key in values)
-}
-
-/**
- * 設定画面の非負整数入力として扱える値か確認する
- *
- * @param value - 確認する数値
- * @returns 非負の安全な整数の場合はtrue
- */
-function isNonNegativeSafeInteger(value: number): boolean {
-  // JSON経由の小数・Infinity・負数を計算へ入れない
-  return Number.isSafeInteger(value) && value >= 0
-}
-
-/**
- * アクション回数として現実的な上限内の非負整数か確認する
- *
- * @param value - 確認するアクション回数
- * @returns アプリ共通上限内の場合はtrue
- */
-function isNonNegativeActionCount(value: number): boolean {
-  // 無限に大きい回数で計算負荷や結果を壊さないよう、アプリ共通上限を使う
-  return isNonNegativeSafeInteger(value) && value <= constant.ACTION_COUNT_MAX
-}
-
-/**
- * 小数の入力刻みで指定できる値か確認する
- *
- * @param value - 確認する入力値
- * @param step - 入力欄の刻み
- * @returns 入力刻みの倍数として扱える場合はtrue
- */
-function isStepValue(value: number, step: number): boolean {
-  // 小数の入力刻みを、浮動小数点誤差込みで判定する
-  const scaled = value / step
-  return Math.abs(scaled - Math.round(scaled)) < 1e-9
-}
-
-/**
- * 文字列配列の重複と空文字を拒否する
- *
- * @param values - 確認する文字列配列
- * @returns 重複と空文字がない場合はtrue
- */
-function hasUniqueStrings(values: readonly string[]): boolean {
-  // 固定・除外リストの重複は編成条件の意味を曖昧にするため拒否する
-  return values.every((value) => value.trim() !== '') && new Set(values).size === values.length
-}
-
-/**
- * 手動編成の文字列・null配列に重複と空文字がないか確認する
- *
- * @param values - 確認するカード名とnullの配列
- * @returns カード名に重複と空文字がない場合はtrue
- */
-function hasUniqueNullableStrings(values: readonly (string | null)[]): boolean {
-  // 空き枠nullは複数許可しつつ、実カード名だけは重複させない
-  const names = values.filter((value): value is string => value !== null)
-  return names.every((value) => value.trim() !== '') && new Set(names).size === names.length
+  return isExactParameterValues(values) && Object.values(values).every(isNonNegativeSafeInteger)
 }
 
 /**
@@ -639,115 +413,80 @@ function hasKnownCardNames<T>(
  * 点数設定の入れ子の値をコピーする
  *
  * @param settings - コピー元の点数設定
+ * @param actionCounts - 表示対象の回数をすでに作成した場合にそのまま利用する値
  * @returns 入れ子の参照を共有しない点数設定
  */
-function cloneScoreSettings(settings: ScoreSettings): ScoreSettings {
+function cloneScoreSettings(
+  settings: ScoreSettings,
+  actionCounts: ActionCounts = { ...settings.actionCounts },
+): ScoreSettings {
   // 一時変更後に元の計算条件を変更しないよう、入れ子の値を複製する
-  return {
+  const copy = {
     ...settings,
     parameterBonusBase: { ...settings.parameterBonusBase },
-    actionCounts: { ...settings.actionCounts },
+    actionCounts,
     scheduleSelections: { ...settings.scheduleSelections },
     customParamBonusRows: settings.customParamBonusRows.map((row) => ({ ...row })),
     customClassBonus: { ...settings.customClassBonus },
     customNonBonusGain: { ...settings.customNonBonusGain },
     hifExamRatios: settings.hifExamRatios.map((row) => ({ ...row })),
   }
+  if (settings.manualParameterBonusBase) copy.manualParameterBonusBase = { ...settings.manualParameterBonusBase }
+  if (settings.manualScheduleActionCounts) copy.manualScheduleActionCounts = { ...settings.manualScheduleActionCounts }
+  return copy
 }
 
 /**
- * 最適編成設定の入れ子の値をコピーする
+ * 自動発動とPアイテムの回数をカードごとに一度だけ照合し、呼び出し元と共有しない値を作る
  *
- * @param settings - コピー元の最適編成設定
- * @returns 入れ子の参照を共有しない最適編成設定
+ * @param saved - 保存済みの回数調整。現行カードで使えない項目は取り除く
+ * @param cardByName - 現在使えるサポートの一覧
+ * @param patch - 比較用のカード単位の置き換え。不正な指定は取り除かず比較を中止する
+ * @returns 検証済みの回数調整、入力が不正ならnull
  */
-function cloneUnitSettings(settings: UnitSimulatorSettings): UnitSimulatorSettings {
-  return {
-    ...settings,
-    allowedTypes: [...settings.allowedTypes],
-    spConstraint: { ...settings.spConstraint },
-    typeCountMin: { ...settings.typeCountMin },
-    typeCountMax: { ...settings.typeCountMax },
-    paramBonusPercent: { ...settings.paramBonusPercent },
-    lockedCards: [...settings.lockedCards],
-    selectedCards: [...settings.selectedCards],
-    excludedCardNames: [...settings.excludedCardNames],
-    initialParams: { ...settings.initialParams },
-  }
-}
-
-/**
- * カード別回数調整の入れ子の値をコピーする
- *
- * @param custom - コピー元のカード別回数調整
- * @returns 入れ子の参照を共有しないカード別回数調整
- */
-function cloneCardCountCustom(custom: CardCountCustom): CardCountCustom {
-  const cloned: CardCountCustom = {}
-  for (const [cardName, cardCustom] of Object.entries(custom)) {
-    // 自動発動とPアイテムの回数は、指定されている場合だけ
-    // 新しいオブジェクトへコピーする
-    const entry: CardCustomData = {}
-    if (cardCustom.selfTrigger) entry.selfTrigger = { ...cardCustom.selfTrigger }
-    if (cardCustom.pItemCount) entry.pItemCount = { ...cardCustom.pItemCount }
-    cloned[cardName] = entry
-  }
-  return cloned
-}
-
-/**
- * 現在の保存値から、カード別回数フォームに対応する調整だけを計算へ渡す
- *
- * 保存データに、カードが提供していないアクションやPアイテムと無関係な回数が
- * 残っていても、計算条件には含めない
- *
- * @param custom - 保存済みのカード別回数調整
- * @param cardByName - 現在存在するサポートを名前で探す一覧
- * @returns 現在のカードが提供する範囲へ絞った回数調整
- */
-export function sanitizeCardCountCustomForCalculation(
-  custom: CardCountCustom,
+export function prepareCardCounts(
+  saved: CardCountCustom,
   cardByName: ReadonlyMap<string, SupportCard>,
-): CardCountCustom {
-  // 保存データに残った画面外の値は、計算へ入れる直前にもう一度絞り込む
-  if (!isCardCountCustom(custom)) return {}
+  patch?: CardCountCustom,
+): CardCountCustom | null {
+  if (patch !== undefined && !isRecord(patch)) return null
+  const entries = patch === undefined ? saved : { ...saved, ...patch }
+  if (!isCardCountCustom(entries)) return null
 
-  const sanitized: CardCountCustom = {}
-  for (const [cardName, cardCustom] of Object.entries(custom)) {
-    // 現在存在しないカードの調整は計算から除外する
-    const card = cardByName.get(cardName)
-    if (!card) continue
+  const result: CardCountCustom = {}
+  for (const [name, counts] of Object.entries(entries)) {
+    const strict = patch !== undefined && Object.hasOwn(patch, name)
+    const card = cardByName.get(name)
+    if (!card) {
+      if (strict) return null
+      continue
+    }
 
-    const visibleSelfTriggerIds = new Set(
-      // カード提供アクションとフォーム表示対象の積集合だけを自動カウントへ残す
-      Object.keys(getProvidedActions(card)).filter((actionId) => isVisibleScoreActionId(actionId)),
-    )
-    const selfTrigger = cardCustom.selfTrigger
-      ? Object.fromEntries(
-          Object.entries(cardCustom.selfTrigger).filter(
-            ([actionId, count]) => visibleSelfTriggerIds.has(actionId) && isNonNegativeSafeInteger(count),
-          ),
-        )
-      : undefined
+    const entry: CardCustomData = {}
+    if (counts.selfTrigger) {
+      // 自動発動を指定したカードだけWASMに問い合わせ、点数設定にある対象を残す
+      const provided = getProvidedActionsWasm(card)
+      for (const [id, count] of Object.entries(counts.selfTrigger)) {
+        if (data.isVisibleScoreActionId(id) && Object.hasOwn(provided, id)) {
+          entry.selfTrigger ??= {}
+          entry.selfTrigger[id] = count
+        } else if (strict) return null
+      }
+    }
 
-    const pItemActionId = card.p_item?.boost ? data.TriggerActionMap[card.p_item.boost.trigger_key] : undefined
-    // Pアイテムの発動トリガーに対応し、発動回数の上限を超えない値だけを残す
-    const pItemCount =
-      cardCustom.pItemCount && pItemActionId !== undefined
-        ? Object.fromEntries(
-            Object.entries(cardCustom.pItemCount).filter(
-              ([actionId, count]) =>
-                actionId === pItemActionId &&
-                isNonNegativeSafeInteger(count) &&
-                (card.p_item?.boost?.max_count === undefined || count <= card.p_item.boost.max_count),
-            ),
-          )
-        : undefined
-
-    const safeEntry: CardCustomData = {}
-    if (selfTrigger && Object.keys(selfTrigger).length > 0) safeEntry.selfTrigger = selfTrigger
-    if (pItemCount && Object.keys(pItemCount).length > 0) safeEntry.pItemCount = pItemCount
-    if (Object.keys(safeEntry).length > 0) sanitized[cardName] = safeEntry
+    if (counts.pItemCount) {
+      // Pアイテムはカード固有のトリガーと回数上限を使う。0回の指定もそのまま残す
+      const boost = card.p_item?.boost
+      // 新しい入力は画面で調整できる上昇効果に限定し、既存の記録は読み込みだけで変更しない
+      const trigger = strict ? getPItemBoostAction(boost) : boost && data.TriggerActionMap[boost.trigger_key]
+      if (strict && trigger === undefined) return null
+      for (const [id, count] of Object.entries(counts.pItemCount)) {
+        if (id === trigger && (boost?.max_count === undefined || count <= boost.max_count)) {
+          entry.pItemCount = { [trigger]: count }
+        } else if (strict) return null
+      }
+    }
+    if (entry.selfTrigger || entry.pItemCount) result[name] = entry
   }
-  return sanitized
+  return result
 }

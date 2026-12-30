@@ -6,22 +6,33 @@
  * このファイルでは一覧表示に必要な状態を組み立てる
  */
 import { useCallback, useMemo } from 'react'
-import type { CardCalculationResult, CardCountCustom, CardCustomData, ScoreSettings, SupportCard } from '../types/card'
+import type {
+  ActionCounts,
+  CardCalculationResult,
+  CardCountCustom,
+  CardCustomData,
+  ScoreSettings,
+  SupportCard,
+} from '../types/card'
 import type { UncapType } from '../types/enums'
-import { sanitizeCardCountCustomForCalculation } from '../utils/calculationSnapshot'
+import { prepareCardCounts } from '../utils/calculationSnapshot'
 import {
-  calculateBaseCardResults,
-  calculateCardScores,
   calculateCardWithSettings,
+  createCardListScorer,
   createCardScoreCalculationContext,
 } from '../utils/calculator/calculateCardScores'
+import { type CardListScores, calculateUncapScores } from '../utils/calculator/cardListWasm'
+
+// 回数調整を省略した場合も、所持凸数の変更だけでは比較用の採点をやり直さない
+const emptyCounts: CardCountCustom = {}
+const emptyUncaps: Record<string, UncapType> = {}
 
 /** useCardScores の戻り値 */
-interface ScoreCalculationResult {
-  /** サポート名 → 計算の内訳（アビリティごとのスコア等） */
-  cardResults: Map<string, CardCalculationResult>
-  /** サポート名 → 合計スコア（表示用の数値のみ） */
-  cardScores: Map<string, number>
+interface ScoreCalculationResult extends CardListScores {
+  /** Pアイテムの発動回数を採点と回数調整で共有するためのスケジュール反映済みの回数 */
+  effectiveCounts: ActionCounts
+  /** リストの点数列とその並び替えで共有する0〜4凸の点数 */
+  getUncapScores: () => ReadonlyMap<string, readonly number[]>
   /** 任意のサポート・凸数でスコアを個別計算する関数 */
   calculateForCard: (card: SupportCard, uncap: UncapType, custom?: CardCustomData) => CardCalculationResult | undefined
 }
@@ -41,41 +52,45 @@ export function useCardScores(
   allCardByName: Map<string, SupportCard>,
   scoreSettings: ScoreSettings,
   cardUncaps: Record<string, UncapType>,
-  cardCountCustom: CardCountCustom = {},
+  cardCountCustom: CardCountCustom = emptyCounts,
 ): ScoreCalculationResult {
   // 点数設定が変わるたびに計算条件を作り直し、現在の条件を固定する
   const calculationContext = useMemo(() => createCardScoreCalculationContext(scoreSettings), [scoreSettings])
   const safeCardCountCustom = useMemo(
     // 保存データや外部入力由来の回数調整を、カードごとの表示可能項目へ絞る
-    () => sanitizeCardCountCustomForCalculation(cardCountCustom, allCardByName),
+    () => prepareCardCounts(cardCountCustom, allCardByName) ?? emptyCounts,
     [allCardByName, cardCountCustom],
   )
-  // 各カードの基準計算結果をまとめて作り、一覧全体の計算で再利用する
-  const baseResults = useMemo(
-    () => calculateBaseCardResults(allCards, scoreSettings, calculationContext),
+  const scoreCards = useMemo(
+    () => createCardListScorer(allCards, scoreSettings, calculationContext),
     [allCards, calculationContext, scoreSettings],
   )
-  const { cardResults, cardScores } = useMemo(
-    // 検証済みの回数調整だけを使い、全カードの点数と並び替え用の値を一括計算する
-    () =>
-      calculateCardScores({
-        allCards,
-        cardByName: allCardByName,
-        scoreSettings,
-        cardUncaps,
-        cardCountCustom: safeCardCountCustom,
-        calculationContext,
-        baseResults,
-      }),
-    [allCards, allCardByName, scoreSettings, cardUncaps, safeCardCountCustom, calculationContext, baseResults],
-  )
+  const uncaps = scoreSettings.useFixedUncap ? emptyUncaps : cardUncaps
+  const scores = useMemo(() => scoreCards(uncaps, safeCardCountCustom), [scoreCards, uncaps, safeCardCountCustom])
+
+  // リストで初めて比較するときにまとめて採点し、表示形式・所持凸数・並び順が変わっても同じ結果を使う
+  const getUncapScores = useMemo(() => {
+    let cached: ReadonlyMap<string, readonly number[]> | undefined
+    return () => (cached ??= calculateUncapScores(allCards, scoreSettings, calculationContext, safeCardCountCustom))
+  }, [allCards, calculationContext, scoreSettings, safeCardCountCustom])
 
   /** サポート詳細モーダルで凸数を切り替えたときの再計算 */
   const calculateForCard = useCallback(
     (card: SupportCard, uncap: UncapType, custom?: CardCustomData) =>
-      calculateCardWithSettings(card, uncap, scoreSettings, custom, calculationContext),
-    [calculationContext, scoreSettings],
+      calculateCardWithSettings(
+        card,
+        uncap,
+        scoreSettings,
+        custom ?? safeCardCountCustom[card.name],
+        calculationContext,
+      ),
+    [calculationContext, safeCardCountCustom, scoreSettings],
   )
 
-  return { cardResults, cardScores, calculateForCard }
+  return {
+    effectiveCounts: calculationContext.effectiveCounts,
+    ...scores,
+    calculateForCard,
+    getUncapScores,
+  }
 }

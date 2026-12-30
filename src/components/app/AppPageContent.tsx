@@ -61,7 +61,7 @@ export function AppPageContent({
   const { t } = useTranslation()
   // ヘッダーと本文でデータ管理モーダルの状態を共有し、どちらから開いても同じ表示にする
   // 絞り込み件数と固定パネルの表示状態を、ヘッダー・本文・手動選択バーで共有する
-  const activeFilterCount = getActiveFilterCount(state.filters)
+  const activeFilterCount = getActiveFilterCount(state.filters.draftState)
   const contentOffset = state.ui.bothPanelsPinned
     ? constant.CONTENT_TWO_PANEL_OFFSET
     : state.ui.anyPanelPinned

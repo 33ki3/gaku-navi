@@ -123,7 +123,19 @@ const data: ActionGroupEntry[] = [
 export const ActionCategoryList: readonly ActionCountCategory[] = data.flatMap((g) => g.categories)
 
 /** アクションIDから入力欄のカテゴリを探す表 */
-const categoryMap = new Map<ActionIdType, ActionCountCategory>(ActionCategoryList.map((c) => [c.id, c]))
+const categoryMap: ReadonlyMap<string, ActionCountCategory> = new Map<ActionIdType, ActionCountCategory>(
+  ActionCategoryList.map((c) => [c.id, c]),
+)
+
+/**
+ * 点数設定フォームで入力できるアクションか、既存のカテゴリ表で確認する
+ *
+ * @param actionId - 保存値や外部入力から受け取ったアクションID
+ * @returns フォームに表示されるIDならtrue
+ */
+export function isVisibleScoreActionId(actionId: string): actionId is ActionIdType {
+  return categoryMap.has(actionId)
+}
 
 /**
  * アクションIDに対応するカテゴリを返す

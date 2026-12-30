@@ -72,16 +72,16 @@ export function UnitCountConstraints({ settings, onChange }: UnitCountConstraint
           {t('unit.settings.sp_count')}
           <HelpTooltip text={t('unit.settings.sp_count_tip')} />
           <span className="ml-2 text-slate-400">
-            ({spTotal}/{constant.SP_TOTAL_MAX})
+            ({spTotal}/{constant.UNIT_SIZE})
           </span>
         </h3>
         <ParameterSpinnerGrid
           values={settings.spConstraint}
           min={0}
-          max={constant.SP_TOTAL_MAX}
+          max={constant.UNIT_SIZE}
           onChange={changeSpCount}
         />
-        {spTotal > constant.SP_TOTAL_MAX && (
+        {spTotal > constant.UNIT_SIZE && (
           <p className={constant.UNIT_SETTINGS_WARNING_TEXT}>{t('unit.settings.sp_over_limit')}</p>
         )}
       </section>

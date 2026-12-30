@@ -4,9 +4,10 @@ import * as constant from '../../constant'
 import i18n from '../../i18n'
 import type { AppPreferences, PersistedFilterState } from '../../types/app'
 import type { CalculationSnapshot, CalculationVariantPatch } from '../../types/calculation'
-import { applyCalculationVariant, createCalculationSnapshot } from '../../utils/calculationSnapshot'
+import { applyCalculationVariant } from '../../utils/calculationSnapshot'
+import { getActiveFilterCount } from '../../utils/filterCount'
 import type { WebMcpPreparation, WebMcpToolFactoryContext } from '../context'
-import { createCommandToolError } from '../context'
+import { createCommandToolError, withOptionalDetails } from '../context'
 import {
   parseAppPreferencesPatch,
   parseCalculationVariantPatch,
@@ -106,22 +107,16 @@ function prepareCalculationUpdate(
     }
   }
 
-  const variantSnapshot = applyCalculationVariant(snapshot, patch)
-  if (variantSnapshot === null) {
+  const nextSnapshot = applyCalculationVariant(snapshot, patch)
+  if (nextSnapshot === null) {
     return {
       ok: false,
       error: context.createToolError(WebMcpErrorCode.InvalidVariant, i18n.t('webmcp.messages.calculation_invalid')),
     }
   }
 
-  const nextCardCountCustom = { ...variantSnapshot.cardCountCustom }
-  // 回数調整の削除は一時変更を反映した後に行い、設定変更と同じ保存にまとめる
-  for (const cardName of clearCardCountCustom) delete nextCardCountCustom[cardName]
-  const nextSnapshot =
-    clearCardCountCustom.length === 0
-      ? variantSnapshot
-      : createCalculationSnapshot({ ...variantSnapshot, cardCountCustom: nextCardCountCustom })
-
+  // 比較条件は検証・複製済みなので、指定された回数調整だけをこのコピーから外す
+  for (const cardName of clearCardCountCustom) delete nextSnapshot.cardCountCustom[cardName]
   return { ok: true, prepared: { runtime, snapshot, nextSnapshot, patch, clearCardCountCustom } }
 }
 
@@ -162,28 +157,44 @@ function registerCalculationUpdateUndo(
  *
  * @param prepared - 入力確認とsnapshot作成が済んだ更新情報
  * @param result - 保存に成功したcommand結果
+ * @param includeDetails - 変更前後の設定を返すか
  * @returns WebMCPへ返す更新結果
  */
-function createCalculationUpdateResult(prepared: PreparedCalculationUpdate, result: CalculationUpdateResult) {
+function createCalculationUpdateResult(
+  prepared: PreparedCalculationUpdate,
+  result: CalculationUpdateResult,
+  includeDetails: boolean,
+) {
   const { snapshot, nextSnapshot, patch, clearCardCountCustom } = prepared
+  const response = { applied: true, undoAvailable: true, revision: result.revision }
+  const flags = { scoreSettings: patch.scoreSettings !== undefined, unitSettings: patch.unitSettings !== undefined }
+  const uncaps = Object.keys(patch.cardUncaps ?? {})
+  const counts = Object.keys(patch.cardCountCustom ?? {})
+  // 一律変更でもカード名の全件列挙と変更前後の複製は、詳細が必要な場合だけ行う
+  if (!includeDetails) {
+    return {
+      ...response,
+      changed: {
+        ...flags,
+        cardUncapCount: patch.cardUncapAll === undefined ? uncaps.length : snapshot.allCards.length,
+        cardCountCustomCount: counts.length,
+        clearedCardCountCustomCount: clearCardCountCustom.length,
+      },
+    }
+  }
   return {
-    applied: true,
-    undoAvailable: true,
+    ...response,
     before: createCalculationState(snapshot),
     changed: {
-      scoreSettings: patch.scoreSettings !== undefined,
-      unitSettings: patch.unitSettings !== undefined,
+      ...flags,
       cardUncaps:
-        patch.cardUncapAll !== undefined
-          ? [...new Set([...snapshot.allCards.map((card) => card.name), ...Object.keys(patch.cardUncaps ?? {})])]
-          : patch.cardUncaps
-            ? Object.keys(patch.cardUncaps)
-            : [],
-      cardCountCustom: patch.cardCountCustom ? Object.keys(patch.cardCountCustom) : [],
+        patch.cardUncapAll === undefined
+          ? uncaps
+          : [...new Set([...snapshot.allCards.map((card) => card.name), ...uncaps])],
+      cardCountCustom: counts,
       clearedCardCountCustom: clearCardCountCustom,
     },
     settings: createCalculationState(nextSnapshot),
-    revision: result.revision,
   }
 }
 
@@ -198,6 +209,7 @@ function createCalculationUpdateResult(prepared: PreparedCalculationUpdate, resu
 async function saveCalculationUpdate(
   context: WebMcpToolFactoryContext,
   prepared: PreparedCalculationUpdate,
+  includeDetails: boolean,
   options: WebMcpToolExecuteOptions | undefined,
 ) {
   const calculationCommand = prepared.runtime.applicationCommands?.calculation
@@ -219,7 +231,7 @@ async function saveCalculationUpdate(
   }
 
   registerCalculationUpdateUndo(context, calculationCommand, prepared.snapshot, result)
-  return createCalculationUpdateResult(prepared, result)
+  return createCalculationUpdateResult(prepared, result, includeDetails)
 }
 
 /**
@@ -246,13 +258,13 @@ export function createSettingsTools(context: WebMcpToolFactoryContext): WebMcpTo
         return createCurrentAppState(context.getRuntime(), options)
       },
     },
-    {
+    withOptionalDetails({
       name: WebMcpToolName.UpdateCardFilters,
       title: i18n.t('webmcp.tools.update_card_filters.title'),
       description: i18n.t('webmcp.tools.update_card_filters.description'),
       inputSchema: filterStatePatchSchema,
       annotations: updateAnnotations,
-      execute: async (input, options) => {
+      execute: async (input, includeDetails, options) => {
         // 保存を始める前にキャンセル状態を確認し、途中で中止された呼び出しを変更扱いにしない
         if (context.isExecutionAborted(options))
           return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.filters_update_aborted'))
@@ -297,16 +309,22 @@ export function createSettingsTools(context: WebMcpToolFactoryContext): WebMcpTo
           undo: async () => (await filterCommand.update(before, { expectedRevision: result.revision })).ok,
           canUndo: () => filterCommand.getSnapshot().digest === result.digest,
         })
-        return { applied: true, before, after: result.value, revision: result.revision }
+        return {
+          applied: true,
+          revision: result.revision,
+          ...(includeDetails
+            ? { before, after: result.value }
+            : { activeFilterCount: getActiveFilterCount(result.value) }),
+        }
       },
-    },
-    {
+    }),
+    withOptionalDetails({
       name: WebMcpToolName.UpdateAppPreferences,
       title: i18n.t('webmcp.tools.update_app_preferences.title'),
       description: i18n.t('webmcp.tools.update_app_preferences.description'),
       inputSchema: appPreferencesPatchSchema,
       annotations: updateAnnotations,
-      execute: async (input, options) => {
+      execute: async (input, includeDetails, options) => {
         // 表示設定も、保存結果を確認してから画面への反映を待つ
         if (context.isExecutionAborted(options))
           return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.preferences_update_aborted'))
@@ -333,16 +351,20 @@ export function createSettingsTools(context: WebMcpToolFactoryContext): WebMcpTo
           undo: async () => (await preferencesCommand.update(before, { expectedRevision: result.revision })).ok,
           canUndo: () => preferencesCommand.getSnapshot().digest === result.digest,
         })
-        return { applied: true, before, after: result.value, revision: result.revision }
+        return {
+          applied: true,
+          revision: result.revision,
+          ...(includeDetails ? { before, after: result.value } : { after: patch }),
+        }
       },
-    },
-    {
+    }),
+    withOptionalDetails({
       name: WebMcpToolName.UpdateCalculationSettings,
       title: i18n.t('webmcp.tools.update_calculation_settings.title'),
       description: i18n.t('webmcp.tools.update_calculation_settings.description'),
       inputSchema: calculationUpdateSchema,
       annotations: updateAnnotations,
-      execute: async (input, options) => {
+      execute: async (input, includeDetails, options) => {
         // 計算設定は、入力確認・条件作成・保存・画面反映の順で更新する
         if (context.isExecutionAborted(options))
           return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.calculation_update_aborted'))
@@ -350,8 +372,8 @@ export function createSettingsTools(context: WebMcpToolFactoryContext): WebMcpTo
         if (!preparation.ok) return preparation.error
         if (context.isExecutionAborted(options))
           return context.createToolError(WebMcpErrorCode.Aborted, i18n.t('webmcp.messages.calculation_update_aborted'))
-        return saveCalculationUpdate(context, preparation.prepared, options)
+        return saveCalculationUpdate(context, preparation.prepared, includeDetails, options)
       },
-    },
+    }),
   ]
 }

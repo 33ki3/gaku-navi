@@ -1,10 +1,37 @@
 /**
  * Pアイテムのエフェクトトリガー解決ユーティリティ
  *
- * boost.trigger_key → effect.trigger の PItemEffectPart 変換を行う。
+ * 効果表示と回数調整で使用する発動条件を求める
  */
-import type { PItemEffectPart } from '../types/card'
-import { EffectKeywordType, EffectTemplateKeyType, ParameterType, TriggerKeyType } from '../types/enums'
+import * as data from '../data'
+import type { ActionCounts, PItem, PItemBoost, PItemEffectPart } from '../types/card'
+import {
+  type ActionIdType,
+  EffectKeywordType,
+  EffectTemplateKeyType,
+  ParameterType,
+  TriggerKeyType,
+} from '../types/enums'
+
+/**
+ * サポート追加では提供効果だけでも発動条件を保存するため、上昇値がある場合だけ発動回数を調整する
+ *
+ * @param boost - Pアイテムのパラメータ上昇効果
+ * @returns 採点に使う発動条件。パラメータが上昇しない場合は未指定
+ */
+export function getPItemBoostAction(boost?: PItemBoost): ActionIdType | undefined {
+  return boost && boost.value > 0 ? data.TriggerActionMap[boost.trigger_key] : undefined
+}
+
+/** 採点前の回数を上限に合わせ、回数調整欄とWebMCPで同じ値を返す */
+export function getPItemCountEntry(item: PItem | null, autoCounts: ActionCounts, custom?: ActionCounts) {
+  const actionId = getPItemBoostAction(item?.boost)
+  if (!item || !actionId) return null
+  const maxCount = item.boost?.max_count
+  const autoCount = Math.min(autoCounts[actionId] ?? 0, maxCount ?? Infinity)
+  const current = Math.min(custom?.[actionId] ?? autoCount, maxCount ?? Infinity)
+  return { actionId, autoCount, current, maxCount, name: item.name }
+}
 
 /**
  * resolveEffectTrigger は boost.trigger_key → effect.trigger の PItemEffectPart を返す。

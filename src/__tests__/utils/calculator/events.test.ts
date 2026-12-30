@@ -1,29 +1,19 @@
-/**
- * イベント・Pアイテム解析と自己発火判定テスト
- *
- * サポートイベントからパラメータ上昇値を取得する parseEventParameterBoost、
- * Pアイテムの効果情報を取得する parsePItemParameterBoost、
- * サポート自身のイベント/Pアイテム提供によりトリガー回数が+1される
- * 自己発火（selfTrigger）を判定する getSelfAcquisitionBonus を検証する。
- *
- * 自己発火はスコア計算の精度に直結する重要なロジック。
- * 例: スキルカード提供イベントを持つサポートが skill_acquire トリガーの
- * アビリティも持つ場合、自分のイベントで提供した分の+1回が自動加算される。
- */
+/** WASMの単体採点で、イベントとPアイテムによる上昇値や自己発動の回数を検証する */
 import { describe, expect, it } from 'vitest'
 import { AllCards } from '../../../data'
 import { getActionCategory } from '../../../data/score'
 import type { SupportCard } from '../../../types/card'
 import * as enums from '../../../types/enums'
 import {
-  getSelfAcquisitionBonus,
-  parseEventParameterBoost,
-  parsePItemParameterBoost,
-} from '../../../utils/calculator/events'
+  calculateCardParameterWasm,
+  calculateCardParametersWasm,
+  getProvidedActionsWasm,
+} from '../../../utils/calculator/cardScoringWasm'
 
-// --- テスト用ヘルパー ---
+const emptyActionCounts: Partial<Record<enums.ActionIdType, number>> = {}
+const emptyExtraEventCounts: Partial<Record<enums.ActionIdType, number>> = {}
+const zeroParameterBonusRows = [{ vocal: 0, dance: 0, visual: 0 }]
 
-/** 最小限のサポートを作るファクトリ */
 function makeCard(overrides: Partial<SupportCard> = {}): SupportCard {
   return {
     name: 'テストサポート',
@@ -41,10 +31,33 @@ function makeCard(overrides: Partial<SupportCard> = {}): SupportCard {
   }
 }
 
-// --- parseEventParameterBoost ---
+/** スケジュール由来の加点を除いてカード自身の効果を調べる */
+function calculateWasmCard(card: SupportCard) {
+  return calculateCardParameterWasm(
+    card,
+    enums.UncapType.Zero,
+    emptyActionCounts,
+    emptyExtraEventCounts,
+    zeroParameterBonusRows,
+  )
+}
 
-/** イベントパラメータ上昇値の解析テスト */
-describe('parseEventParameterBoost', () => {
+function getWasmEventBoostBase(card: SupportCard): number {
+  return calculateWasmCard(card).eventBoostBase
+}
+
+function getWasmPItemBoostDetails(card: SupportCard) {
+  const pItemName = card.p_item?.name
+  if (pItemName === undefined) return []
+  // 通常のアビリティとPアイテムの効果が同じ内訳に並ぶため、Pアイテム名で区別する
+  return calculateWasmCard(card).allAbilityDetails.filter((detail) => detail.displayName === pItemName)
+}
+
+function getWasmAutoCounts(card: SupportCard) {
+  return calculateWasmCard(card).autoCounts
+}
+
+describe('Rust/WASMのイベントパラメータ上昇', () => {
   it('param_boost イベントのパラメータ上昇値を返す', () => {
     const card = makeCard({
       events: [
@@ -57,7 +70,7 @@ describe('parseEventParameterBoost', () => {
         },
       ],
     })
-    expect(parseEventParameterBoost(card)).toBe(20)
+    expect(getWasmEventBoostBase(card)).toBe(20)
   })
 
   it('param_boost イベントがなければ 0', () => {
@@ -66,11 +79,11 @@ describe('parseEventParameterBoost', () => {
         { release: enums.ReleaseConditionType.Initial, effect_type: enums.EventEffectType.SkillCard, title: 'テスト' },
       ],
     })
-    expect(parseEventParameterBoost(card)).toBe(0)
+    expect(getWasmEventBoostBase(card)).toBe(0)
   })
 
   it('events が空なら 0', () => {
-    expect(parseEventParameterBoost(makeCard())).toBe(0)
+    expect(getWasmEventBoostBase(makeCard())).toBe(0)
   })
 
   it('最初に見つかった param_boost の值を返す', () => {
@@ -90,14 +103,11 @@ describe('parseEventParameterBoost', () => {
         },
       ],
     })
-    expect(parseEventParameterBoost(card)).toBe(15)
+    expect(getWasmEventBoostBase(card)).toBe(15)
   })
 })
 
-// --- parsePItemParameterBoost ---
-
-/** Pアイテムパラメータ上昇効果の解析テスト */
-describe('parsePItemParameterBoost', () => {
+describe('Rust/WASMのPアイテム効果内訳', () => {
   it('boost がある場合、効果情報を配列で返す', () => {
     const card = makeCard({
       p_item: {
@@ -111,12 +121,12 @@ describe('parsePItemParameterBoost', () => {
         },
       },
     })
-    const result = parsePItemParameterBoost(card)
+    const result = getWasmPItemBoostDetails(card)
     expect(result).toHaveLength(1)
-    expect(result[0].triggerKey).toBe('lesson_end')
-    expect(result[0].value).toBe(6)
+    expect(result[0].trigger).toBe(enums.TriggerKeyType.LessonEnd)
+    expect(result[0].valuePerTrigger).toBe(6)
     expect(result[0].parameterType).toBe(enums.ParameterType.Vocal)
-    expect(result[0].description).toBe('テストアイテム')
+    expect(result[0].displayName).toBe('テストアイテム')
   })
 
   it('boost がない場合は空配列', () => {
@@ -127,11 +137,11 @@ describe('parsePItemParameterBoost', () => {
         memory: enums.PItemMemoryType.Memorizable,
       },
     })
-    expect(parsePItemParameterBoost(card)).toEqual([])
+    expect(getWasmPItemBoostDetails(card)).toEqual([])
   })
 
   it('p_item が null なら空配列', () => {
-    expect(parsePItemParameterBoost(makeCard())).toEqual([])
+    expect(getWasmPItemBoostDetails(makeCard())).toEqual([])
   })
 
   it('boost.value が 0 なら空配列', () => {
@@ -147,7 +157,7 @@ describe('parsePItemParameterBoost', () => {
         },
       },
     })
-    expect(parsePItemParameterBoost(card)).toEqual([])
+    expect(getWasmPItemBoostDetails(card)).toEqual([])
   })
 
   it('boost.max_count が設定されていれば反映', () => {
@@ -164,15 +174,12 @@ describe('parsePItemParameterBoost', () => {
         },
       },
     })
-    const result = parsePItemParameterBoost(card)
+    const result = getWasmPItemBoostDetails(card)
     expect(result[0].maxCount).toBe(3)
   })
 })
 
-// --- getSelfAcquisitionBonus ---
-
-/** 自己発火（イベント提供による追加トリガー回数）の判定テスト */
-describe('getSelfAcquisitionBonus', () => {
+describe('Rust/WASMの自動カウント', () => {
   it('スキルカード提供 + skill_acquire トリガー → SkillAcquire +1', () => {
     const card = makeCard({
       events: [
@@ -186,7 +193,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillAcquire]).toBe(1)
   })
 
@@ -213,7 +220,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.MSkillAcquire]).toBe(1)
   })
 
@@ -231,7 +238,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SsrCardAcquire]).toBe(1)
   })
 
@@ -248,7 +255,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.PItemAcquire]).toBe(1)
   })
 
@@ -269,7 +276,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillEnhance]).toBe(1)
   })
 
@@ -286,7 +293,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Delete]).toBe(1)
   })
 
@@ -304,29 +311,12 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillAcquire]).toBeUndefined()
   })
 
-  it('trigger_key のないアビリティは無視される', () => {
-    const card = makeCard({
-      events: [
-        { release: enums.ReleaseConditionType.Initial, effect_type: enums.EventEffectType.SkillCard, title: 'テスト' },
-      ],
-      abilities: [
-        {
-          name_key: enums.AbilityNameKeyType.SkillAcquire,
-          trigger_key: undefined as unknown as enums.TriggerKeyType,
-          values: { '0': '5' },
-        },
-      ],
-    })
-    const bonus = getSelfAcquisitionBonus(card)
-    expect(Object.keys(bonus)).toHaveLength(0)
-  })
-
   it('イベントがない場合は空オブジェクト', () => {
-    expect(getSelfAcquisitionBonus(makeCard())).toEqual({})
+    expect(getWasmAutoCounts(makeCard())).toEqual({})
   })
 
   it('イベント強化 + Pアイテム強化で SkillEnhance +2', () => {
@@ -352,7 +342,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillEnhance]).toBe(2)
   })
 
@@ -380,7 +370,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.PDrinkAcquire]).toBe(1)
   })
 
@@ -409,7 +399,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.PDrinkAcquire]).toBe(1)
   })
 
@@ -435,7 +425,7 @@ describe('getSelfAcquisitionBonus', () => {
       ],
     })
 
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
 
     expect(bonus[enums.ActionIdType.PDrinkAcquire]).toBe(2)
     expect(bonus[enums.ActionIdType.PItemAcquire]).toBeUndefined()
@@ -468,7 +458,7 @@ describe('getSelfAcquisitionBonus', () => {
       ],
     })
 
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
 
     expect(bonus[enums.ActionIdType.SkillAcquire]).toBe(2)
     expect(bonus[enums.ActionIdType.MSkillAcquire]).toBe(2)
@@ -498,7 +488,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.ASkillAcquire]).toBe(1)
   })
 
@@ -519,7 +509,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillEnhance]).toBe(1)
   })
 
@@ -540,7 +530,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Delete]).toBe(1)
   })
 
@@ -562,30 +552,46 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Delete]).toBe(1)
   })
 
-  it('TroubleDelete イベント + trouble_delete トリガー → TroubleDelete +1', () => {
-    const card = makeCard({
-      events: [
-        {
-          release: enums.ReleaseConditionType.Initial,
-          effect_type: enums.EventEffectType.TroubleDelete,
-          title: 'テスト',
-        },
-      ],
-      abilities: [
-        {
-          name_key: enums.AbilityNameKeyType.Delete,
-          trigger_key: enums.TriggerKeyType.TroubleDelete,
-          values: { '0': '5' },
-        },
-      ],
-    })
-    const bonus = getSelfAcquisitionBonus(card)
-    expect(bonus[enums.ActionIdType.TroubleDelete]).toBe(1)
-  })
+  it.each([false, true])(
+    'トラブル削除1枚で自身と他カードの両方の削除条件を1回ずつ満たす（Pアイテムあり %s）',
+    (hasItem) => {
+      const card = makeCard({
+        events: [
+          {
+            release: enums.ReleaseConditionType.Initial,
+            effect_type: enums.EventEffectType.TroubleDelete,
+            title: 'テスト',
+          },
+        ],
+        p_item: hasItem
+          ? { name: 'テスト', rarity: enums.PItemRarityType.SR, memory: enums.PItemMemoryType.NonMemorizable }
+          : null,
+        abilities: [
+          { name_key: enums.AbilityNameKeyType.Delete, trigger_key: enums.TriggerKeyType.Delete, values: { '0': '8' } },
+          {
+            name_key: enums.AbilityNameKeyType.Delete,
+            trigger_key: enums.TriggerKeyType.TroubleDelete,
+            values: { '0': '5' },
+          },
+        ],
+      })
+      const expected = { [enums.ActionIdType.TroubleDelete]: 1, [enums.ActionIdType.Delete]: 1 }
+      const score = calculateWasmCard(card)
+      expect(score.autoCounts).toEqual(expected)
+      expect(score.totalIncrease).toBe(13)
+      expect(getProvidedActionsWasm(card)).toEqual(expected)
+      expect(getProvidedActionsWasm(card, { includeSelfTrigger: false })).toEqual({})
+      // 片方の判定だけ使わない場合も、元のトラブル削除は1回残る
+      const adjusted = calculateCardParameterWasm(card, enums.UncapType.Zero, {}, {}, [], true, true, {
+        [enums.ActionIdType.Delete]: 0,
+      })
+      expect(adjusted.totalIncrease).toBe(5)
+    },
+  )
 
   it('CardChange イベント + change トリガー → Change +1', () => {
     const card = makeCard({
@@ -600,11 +606,11 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Change]).toBe(1)
   })
 
-  it('CardChange イベント + basic_card_change トリガー → BasicCardChange +1', () => {
+  it('カードチェンジイベントは基本チェンジの初期値を増やさない', () => {
     const card = makeCard({
       events: [
         { release: enums.ReleaseConditionType.Initial, effect_type: enums.EventEffectType.CardChange, title: 'テスト' },
@@ -617,8 +623,8 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
-    expect(bonus[enums.ActionIdType.BasicCardChange]).toBe(1)
+    const bonus = getWasmAutoCounts(card)
+    expect(bonus[enums.ActionIdType.BasicCardChange]).toBe(0)
     expect(bonus[enums.ActionIdType.Change]).toBeUndefined()
   })
 
@@ -646,7 +652,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillEnhance]).toBe(1)
   })
 
@@ -674,7 +680,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Delete]).toBe(1)
   })
 
@@ -702,7 +708,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.Change]).toBe(1)
   })
 
@@ -730,11 +736,14 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
-    expect(bonus[enums.ActionIdType.BasicCardChange]).toBeUndefined()
+    const bonus = getWasmAutoCounts(card)
+    expect(bonus[enums.ActionIdType.BasicCardChange]).toBe(0)
   })
 
-  it('PアイテムTroubleDeleteアクション + trouble_delete トリガー → TroubleDelete +1', () => {
+  it.each([
+    { actions: [enums.PItemActionType.TroubleDelete] },
+    { actions: [enums.PItemActionType.Delete, enums.PItemActionType.TroubleDelete] },
+  ])('Pアイテムのトラブル削除を通常の削除に一度だけ含める（$actions）', ({ actions }) => {
     const card = makeCard({
       events: [
         {
@@ -748,9 +757,14 @@ describe('getSelfAcquisitionBonus', () => {
         name: 'テスト',
         rarity: enums.PItemRarityType.SR,
         memory: enums.PItemMemoryType.Memorizable,
-        actions: [enums.PItemActionType.TroubleDelete],
+        actions,
       },
       abilities: [
+        {
+          name_key: enums.AbilityNameKeyType.DeleteCount,
+          trigger_key: enums.TriggerKeyType.DeleteCount,
+          values: { '0': '8' },
+        },
         {
           name_key: enums.AbilityNameKeyType.Delete,
           trigger_key: enums.TriggerKeyType.TroubleDelete,
@@ -758,8 +772,9 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
-    expect(bonus[enums.ActionIdType.TroubleDelete]).toBe(1)
+    const expected = { [enums.ActionIdType.TroubleDelete]: 1, [enums.ActionIdType.Delete]: 1 }
+    expect(getWasmAutoCounts(card)).toEqual(expected)
+    expect(getProvidedActionsWasm(card)).toMatchObject(expected)
   })
 
   it('SSRサポート + アクティブスキル: SkillAcquire + ASkillAcquire + SsrCardAcquire の複合', () => {
@@ -796,7 +811,7 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillAcquire]).toBe(1)
     expect(bonus[enums.ActionIdType.ASkillAcquire]).toBe(1)
     expect(bonus[enums.ActionIdType.SsrCardAcquire]).toBe(1)
@@ -830,17 +845,23 @@ describe('getSelfAcquisitionBonus', () => {
         },
       ],
     })
-    const bonus = getSelfAcquisitionBonus(card)
+    const bonus = getWasmAutoCounts(card)
     expect(bonus[enums.ActionIdType.SkillEnhance]).toBe(1)
     expect(bonus[enums.ActionIdType.Change]).toBe(1)
   })
 
-  it('全サポートの自動カウントactionIdがActionCategoryに存在する', () => {
+  it('全サポートでWASMが自動加算するactionIdがActionCategoryに存在する', () => {
     const missingLabels: string[] = []
-    for (const card of AllCards) {
-      const bonus = getSelfAcquisitionBonus(card)
-      for (const actionId of Object.keys(bonus) as enums.ActionIdType[]) {
-        if (!getActionCategory(actionId)) {
+    const results = calculateCardParametersWasm(
+      AllCards.map((card) => ({ card, uncap: enums.UncapType.Zero, actionCounts: emptyActionCounts })),
+      zeroParameterBonusRows,
+    )
+
+    for (const [index, result] of results.entries()) {
+      const card = AllCards[index]
+      if (!card) continue
+      for (const [actionId, count] of Object.entries(result.autoCounts)) {
+        if (count > 0 && !getActionCategory(actionId as enums.ActionIdType)) {
           missingLabels.push(`${card.name}: ${actionId}`)
         }
       }

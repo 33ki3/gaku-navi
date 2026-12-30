@@ -4,9 +4,10 @@
  * アプリのカード・計算モデルから必要な項目だけを取り出し、
  * ページ情報を付ける
  */
-import * as constant from '../constant'
+import { getSnapshotUncap } from '../application/query/calculationQuery'
 import * as data from '../data'
-import type { CalculationSnapshot } from '../types/calculation'
+import { type TranslationKey, getLabelTemplate } from '../i18n'
+import type { CalculationSnapshot, CalculationSnapshotInput } from '../types/calculation'
 import type {
   CardAbilityBoost,
   CardCalculationResult,
@@ -14,13 +15,13 @@ import type {
   ScoreSettings,
   SupportCard,
 } from '../types/card'
-import * as enums from '../types/enums'
+import { SourceType } from '../types/enums'
 import type { UnitResult, UnitSimulatorSettings } from '../types/unit'
-import { calculateCardWithSettings } from '../utils/calculator/calculateCardScores'
+import { getAbilityNameLabelKey } from '../utils/display/effectLabels'
+import { getActiveFilterCount } from '../utils/filterCount'
 import { isRecord } from '../utils/valueValidation'
 import * as webMcpConstant from './constants'
 import type {
-  WebMcpAbilityDetail,
   WebMcpCalculationState,
   WebMcpCardCountCustom,
   WebMcpCardDetail,
@@ -116,25 +117,23 @@ export function createCardDetail(
   card: SupportCard,
   sections: readonly webMcp.WebMcpCardDetailSectionType[] = [],
 ): WebMcpCardDetail {
-  const abilities: WebMcpAbilityDetail[] = card.abilities.map((ability) => ({
-    name_key: ability.name_key,
-    values: { ...ability.values },
-    trigger_key: ability.trigger_key,
-    ...(ability.parameter_type === undefined ? {} : { parameter_type: ability.parameter_type }),
-    ...(ability.max_count === undefined ? {} : { max_count: ability.max_count }),
-    ...(ability.is_percentage === undefined ? {} : { is_percentage: ability.is_percentage }),
-    ...(ability.is_event_boost === undefined ? {} : { is_event_boost: ability.is_event_boost }),
-    ...(ability.is_parameter_bonus === undefined ? {} : { is_parameter_bonus: ability.is_parameter_bonus }),
-    ...(ability.is_initial_stat === undefined ? {} : { is_initial_stat: ability.is_initial_stat }),
-    ...(ability.skip_calculation === undefined ? {} : { skip_calculation: ability.skip_calculation }),
-  }))
-
   const detail: WebMcpCardDetail = {
     ...createCardSummary(card),
   }
   if (sections.includes(webMcp.WebMcpCardDetailSection.Abilities)) {
     detail.is_event_source = card.is_event_source ?? null
-    detail.abilities = abilities
+    detail.abilities = card.abilities.map((ability) => ({
+      name_key: ability.name_key,
+      values: { ...ability.values },
+      trigger_key: ability.trigger_key,
+      ...(ability.parameter_type === undefined ? {} : { parameter_type: ability.parameter_type }),
+      ...(ability.max_count === undefined ? {} : { max_count: ability.max_count }),
+      ...(ability.is_percentage === undefined ? {} : { is_percentage: ability.is_percentage }),
+      ...(ability.is_event_boost === undefined ? {} : { is_event_boost: ability.is_event_boost }),
+      ...(ability.is_parameter_bonus === undefined ? {} : { is_parameter_bonus: ability.is_parameter_bonus }),
+      ...(ability.is_initial_stat === undefined ? {} : { is_initial_stat: ability.is_initial_stat }),
+      ...(ability.skip_calculation === undefined ? {} : { skip_calculation: ability.skip_calculation }),
+    }))
   }
   if (sections.includes(webMcp.WebMcpCardDetailSection.Events)) {
     detail.is_event_source = card.is_event_source ?? null
@@ -155,60 +154,45 @@ export function createCardDetail(
   return detail
 }
 
-/**
- * カード検索へ使う正規化済みテキストを作る
- *
- * @param card - 検索対象のサポートカード
- * @returns 検索対象項目を連結した小文字文字列
- */
-export function createCardSearchText(card: SupportCard): string {
-  // 検索対象をカード名だけにせず、
-  // フォーム上で確認できる属性・能力・イベント名まで含める
-  return (
-    [
-      card.name,
-      card.rarity,
-      card.plan,
-      card.type,
-      card.parameter_type,
-      card.source,
-      card.source_detail ?? '',
-      ...card.abilities.flatMap((ability) => [ability.name_key, ability.trigger_key]),
-      ...card.events.flatMap((event) => [event.title, event.effect_type]),
-      card.p_item?.name ?? '',
-      card.skill_card?.name ?? '',
-    ]
-      .join(' ')
-      // カードデータを日本語ロケールで小文字化し、検索語と英字の大文字小文字を区別しない
-      .toLocaleLowerCase('ja-JP')
-  )
+// 組み込みカードの検索語は初回だけ作る。ユーザー定義カードは同名の編集も反映する
+const searchTextByCard = new WeakMap<SupportCard, string>()
+
+const searchLabels = new Map<TranslationKey, string>()
+
+/** 検索では凸数によって変わる数値を除き、各属性・アビリティ名を一度だけ翻訳する */
+function getSearchLabel(key: TranslationKey): string {
+  let text = searchLabels.get(key)
+  if (text === undefined) {
+    text = getLabelTemplate(key).replaceAll(/{{(?:count|value)}}/g, ' ')
+    searchLabels.set(key, text)
+  }
+  return text
 }
 
-/**
- * 現在条件で1枚のカードを計算する
- *
- * @param snapshot - 点数計算に使う条件
- * @param card - 計算対象のカード
- * @returns 凸数とカード計算結果
- */
-function calculateCardForSnapshot(
-  snapshot: CalculationSnapshot,
-  card: SupportCard,
-): { uncap: enums.UncapType; result: CardCalculationResult | undefined } {
-  // 固定凸設定が有効な場合は全カードを既定凸で計算し、通常時はカード別の保存凸数を使う
-  const uncap = snapshot.scoreSettings.useFixedUncap
-    ? constant.DEFAULT_UNCAP
-    : (snapshot.cardUncaps[card.name] ?? constant.DEFAULT_UNCAP)
-  if (!snapshot.scoreSettings.useFixedUncap && uncap === enums.UncapType.NotOwned) {
-    // 未所持カードは画面の点数計算対象外なので、未計算として返す
-    return { uncap, result: undefined }
+/** 一覧・詳細の日本語表記と、従来の検索で使える内部IDの両方を含める */
+export function createCardSearchText(card: SupportCard): string {
+  const cached = searchTextByCard.get(card)
+  if (cached !== undefined) return cached
+  const fields = [card.name, card.rarity, card.plan, card.type, card.parameter_type, card.source, card.source_detail]
+  const labels = [
+    getSearchLabel(data.getTypeEntry(card.type).displayLabel),
+    getSearchLabel(data.getPlanBadge(card.plan).label),
+    getSearchLabel(data.getSourceEntry(card.source).label),
+  ]
+  for (const ability of card.abilities) {
+    fields.push(ability.name_key, ability.trigger_key)
+    if (!ability.name_key) continue
+    const param = ability.parameter_type ? getSearchLabel(data.getParamLabel(ability.parameter_type)) : ''
+    const name = getSearchLabel(getAbilityNameLabelKey(ability.name_key)).replaceAll('{{param}}', param)
+    labels.push(name)
+    for (const { label } of data.AbilityKeywordsByTrigger.get(ability.trigger_key) ?? [])
+      labels.push(getSearchLabel(label))
   }
-
-  // カード別回数調整も固定した条件から渡し、現在画面と同じ計算を行う
-  return {
-    uncap,
-    result: calculateCardWithSettings(card, uncap, snapshot.scoreSettings, snapshot.cardCountCustom[card.name]),
-  }
+  for (const event of card.events) fields.push(event.title, event.effect_type)
+  fields.push(card.p_item?.name, card.skill_card?.name, ...labels)
+  const text = fields.join(' ').toLowerCase()
+  if (card.source !== SourceType.User) searchTextByCard.set(card, text)
+  return text
 }
 
 /**
@@ -303,9 +287,6 @@ function createUnitSettings(settings: UnitSimulatorSettings): WebMcpUnitSettings
       : { excludeContestSkillCards: settings.excludeContestSkillCards }),
     ...(settings.excludeContestPItems === undefined ? {} : { excludeContestPItems: settings.excludeContestPItems }),
     ...(settings.ignoreCardExclusions === undefined ? {} : { ignoreCardExclusions: settings.ignoreCardExclusions }),
-    ...(settings.exhaustiveCandidateLimit === undefined
-      ? {}
-      : { exhaustiveCandidateLimit: settings.exhaustiveCandidateLimit }),
   }
 }
 
@@ -362,21 +343,33 @@ export function createCalculationState(
   }
 }
 
+/** 未所持などの未計算と、採点して0点になったカードを区別する */
+export function createScoreSummary(
+  snapshot: CalculationSnapshotInput,
+  card: SupportCard,
+  total?: number,
+): WebMcpScoreResult {
+  return { uncap: getSnapshotUncap(snapshot, card), score: total ?? 0, calculated: total !== undefined }
+}
+
 /**
  * 現在または一時変更後の点数結果を公開形式へ変換する
  *
  * @param snapshot - 点数計算に使う計算条件
  * @param card - 計算対象のサポートカード
  * @returns WebMCPへ公開する点数結果
+ * @param result - 一覧または比較で採点済みの結果。対象外も再計算しない
+ * @param includeDetails - 内訳を付けるか
  */
-export function createScoreResult(snapshot: CalculationSnapshot, card: SupportCard): WebMcpScoreResult {
-  // 未所持カードはcalculated=falseでもカードの凸状態を返し、呼び出し側が理由を判別できるようにする
-  const calculation = calculateCardForSnapshot(snapshot, card)
+export function createScoreResult(
+  snapshot: CalculationSnapshotInput,
+  card: SupportCard,
+  result: CardCalculationResult | null | undefined,
+  includeDetails: boolean,
+): WebMcpScoreResult {
   return {
-    uncap: calculation.uncap,
-    score: calculation.result?.totalIncrease ?? 0,
-    calculated: calculation.result !== undefined,
-    breakdown: calculation.result === undefined ? null : createScoreBreakdown(calculation.result),
+    ...createScoreSummary(snapshot, card, result?.totalIncrease),
+    ...(includeDetails && { breakdown: result ? createScoreBreakdown(result) : null }),
   }
 }
 
@@ -384,24 +377,33 @@ export function createScoreResult(snapshot: CalculationSnapshot, card: SupportCa
  * 最適編成結果からカード名と点数を取り出す
  *
  * @param result - 変換対象の最適編成結果
+ * @param includeDetails - ボーナスと各カードの点数内訳を付けるか
  * @returns WebMCPへ公開する最適編成概要。結果がない場合はnull
  */
-export function createUnitResultSummary(result: UnitResult | null): WebMcpUnitResultSummary | null {
+export function createUnitResultSummary(
+  result: UnitResult | null,
+  includeDetails: boolean,
+): WebMcpUnitResultSummary | null {
   // 複雑なカード情報を、比較結果に必要なメンバー情報だけへ絞る
   if (result === null) return null
   return {
     totalScore: result.totalScore,
-    totalParamBonusPercent: { ...result.totalParamBonusPercent },
-    parameterBonus: { ...result.parameterBonus },
-    parameterBonusBase: { ...result.parameterBonusBase },
-    outsideParamBonusPercent: { ...result.outsideParamBonusPercent },
+    ...(includeDetails && {
+      totalParamBonusPercent: { ...result.totalParamBonusPercent },
+      parameterBonus: { ...result.parameterBonus },
+      parameterBonusBase: { ...result.parameterBonusBase },
+      outsideParamBonusPercent: { ...result.outsideParamBonusPercent },
+    }),
     members: result.members.map((member) => ({
       name: member.card.name,
       uncap: member.uncap,
       isRental: member.isRental,
-      score: member.result.totalIncrease,
-      supportSynergy: member.supportSynergy,
-      paramBonusPercent: { ...member.paramBonusPercent },
+      effectiveScore: member.result.totalIncrease + member.supportSynergy,
+      ...(includeDetails && {
+        score: member.result.totalIncrease,
+        supportSynergy: member.supportSynergy,
+        paramBonusPercent: { ...member.paramBonusPercent },
+      }),
     })),
   }
 }
@@ -453,20 +455,7 @@ export function createCurrentAppState(
   const preferences = { ...runtime.getPreferences() }
   const ui = { ...runtime.getUiState() }
   const userSupports = runtime.getUserSupports()
-  const activeFilterCount = [
-    filters.searchTerm,
-    filters.rarities,
-    filters.types,
-    filters.plans,
-    filters.spOnly,
-    filters.abilityKeywords,
-    filters.eventFilters,
-    filters.sources,
-    filters.uncaps,
-    filters.countCustom,
-    filters.cardExclusionFilters,
-    filters.sortReverse,
-  ].filter((value) => (Array.isArray(value) ? value.length > 0 : Boolean(value))).length
+  const calculation = runtime.applicationCommands?.calculation?.getSnapshot()
   const sections: WebMcpCurrentAppStateSections = {}
   // 要求されたセクションだけを追加し、不要なカード情報を返さない
   for (const section of options.sections) {
@@ -498,12 +487,7 @@ export function createCurrentAppState(
     summary: {
       cardCount: runtime.getCards().length,
       userSupportCount: userSupports.length,
-      ...(runtime.applicationCommands?.calculation === undefined
-        ? {}
-        : {
-            calculationRevision: runtime.applicationCommands.calculation.getSnapshot().revision,
-            calculationDigest: runtime.applicationCommands.calculation.getSnapshot().digest,
-          }),
+      ...(calculation && { calculationRevision: calculation.revision, calculationDigest: calculation.digest }),
       calculation: {
         scenario: snapshot.scoreSettings.scenario,
         difficulty: snapshot.scoreSettings.difficulty,
@@ -514,7 +498,7 @@ export function createCurrentAppState(
       },
       filters: {
         searchTerm: filters.searchTerm,
-        activeFilterCount,
+        activeFilterCount: getActiveFilterCount(filters),
         sortMode: filters.sortMode,
         sortReverse: filters.sortReverse,
       },

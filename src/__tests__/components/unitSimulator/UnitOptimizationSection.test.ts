@@ -4,17 +4,17 @@
  * 手動設定と直前の計算結果が一致しない場合も、計算中は現在の手動編成の
  * スロット一覧を表示し続け、計算完了まで一覧が消えないことを確認する
  */
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import React from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UnitOptimizationSection } from '../../../components/unitSimulator/UnitOptimizationSection'
 import * as constant from '../../../constant'
 import * as data from '../../../data'
 import i18n from '../../../i18n'
 import * as enums from '../../../types/enums'
 import type { UnitMember, UnitResult, UnitSimulatorSettings } from '../../../types/unit'
-import { createEmptyResult } from '../../../utils/calculator/calculateCard'
+import { createEmptyResult } from '../../../utils/calculator/emptyCardResult'
 import { createDefaultSettings } from '../../../utils/scoreSettings'
 
 function createMember(cardName: string): UnitMember {
@@ -51,7 +51,8 @@ function renderSection(
   setSettings = vi.fn(),
   isCalculating = false,
 ) {
-  return render(
+  const setPItemCount = vi.fn()
+  const view = render(
     React.createElement(
       I18nextProvider,
       { i18n },
@@ -60,7 +61,6 @@ function renderSection(
           settings,
           setSettings,
           optimizeRemaining: vi.fn(),
-          cancelOptimize: vi.fn(),
           isCalculating,
           result,
           hasCalculated: true,
@@ -78,7 +78,7 @@ function renderSection(
           cardCountCustom: {},
           setSelfTrigger: vi.fn(),
           removeSelfTrigger: vi.fn(),
-          setPItemCount: vi.fn(),
+          setPItemCount,
           removePItemCount: vi.fn(),
           clearCardCustom: vi.fn(),
           setCardCountCustom: vi.fn(),
@@ -89,9 +89,32 @@ function renderSection(
       }),
     ),
   )
+  return { ...view, setPItemCount }
 }
 
+afterEach(cleanup)
+
 describe('UnitOptimizationSection', () => {
+  it('展開した行だけに回数調整を表示し、開き直してもそのカードのPアイテムを操作する', () => {
+    const name = 'いたずらチャンス♪'
+    const selectedCards = [name, 'ふわふわでワクワク']
+    const result = createResult(selectedCards)
+    const action = enums.ActionIdType.SpLessonDa
+    result.members[0].result.autoCounts[action] = 2
+    const { setPItemCount } = renderSection({ ...constant.DEFAULT_UNIT_SIMULATOR_SETTINGS, selectedCards }, result)
+    const toggle = () => fireEvent.click(screen.getByText(name))
+    const item = () => screen.queryByRole<HTMLInputElement>('spinbutton', { name: '好き放題アレンジ♪' })
+    expect(item()).toBeNull()
+    toggle()
+    expect(item()?.value).toBe('2')
+    toggle()
+    expect(item()).toBeNull()
+    fireEvent.click(screen.getByText(selectedCards[1]))
+    toggle()
+    fireEvent.change(screen.getByRole('spinbutton', { name: '好き放題アレンジ♪' }), { target: { value: '1' } })
+    expect(setPItemCount).toHaveBeenCalledExactlyOnceWith(name, action, 1)
+  })
+
   it('手動編成と古い結果が異なる計算中もユニット一覧を表示する', () => {
     const first = data.AllCards[0].name
     const second = data.AllCards[1].name

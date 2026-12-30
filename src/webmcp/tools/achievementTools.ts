@@ -8,7 +8,7 @@ import i18n from '../../i18n'
 import type { AchievementCalculatorProgress } from '../../types/achievementCalculator'
 import { getIdolAchievementMilestones } from '../../utils/achievementCalculator'
 import type { WebMcpToolFactoryContext } from '../context'
-import { createCommandToolError } from '../context'
+import { createCommandToolError, withOptionalDetails } from '../context'
 import * as webMcp from '../enums'
 import { parseAchievementCommand, parseAchievementReadOptions } from '../input'
 import { achievementReadSchema, achievementUpdateSchema, readOnlyAnnotations, updateAnnotations } from '../schemas'
@@ -92,6 +92,60 @@ function getReadId(runtime: WebMcpRuntime, input: unknown) {
   return data.IDOL_ACHIEVEMENTS.some((idol) => idol.id === id) ? id : null
 }
 
+/** 読み取りと更新完了時に返すEXP・PLvの概要 */
+function createProgressSummary(summary: ReturnType<typeof calculateAchievementSummary>, targetLevel: number) {
+  return {
+    totalEarnedExp: summary.totalEarnedExp,
+    totalAvailableExp: summary.totalAvailableExp,
+    producerLevel: summary.currentProducerLevel.currentLevel,
+    expToNextLevel: summary.currentProducerLevel.remainingExpToNextLevel,
+    targetLevel,
+    expToTargetLevel: summary.levelProgress.expToTargetLevel,
+  }
+}
+
+/** 公開する区分名と、指定された区分だけ翻訳・集計する処理を一緒に管理する */
+const catalogSections = {
+  idols: () => data.IDOL_ACHIEVEMENTS.map((entry) => ({ id: entry.id, name: i18n.t(entry.nameKey) })),
+  production: (includeDetails: boolean) =>
+    data.PRODUCTION_ACHIEVEMENTS.map((entry) => ({
+      id: entry.id,
+      title: i18n.t(entry.titleKey),
+      ...(includeDetails && { milestones: entry.milestones }),
+    })),
+  idol: (includeDetails: boolean, id: string) =>
+    data.IDOL_ACHIEVEMENTS.find((entry) => entry.id === id)?.trackers.map((entry) => ({
+      metric: entry.metric,
+      title: i18n.t(entry.titleKey),
+      ...(includeDetails && { milestones: getIdolAchievementMilestones(entry) }),
+    })),
+  p_idol_cards: (includeDetails: boolean, id: string) =>
+    data.P_IDOLS.filter((entry) => entry.idolId === id).map((entry) =>
+      includeDetails ? entry : { id: entry.id, name: entry.name },
+    ),
+  p_idol_conditions: () =>
+    data.P_IDOL_CARD_ACHIEVEMENTS.map((entry) => ({
+      id: entry.id,
+      title: i18n.t(entry.titleKey),
+      exp: entry.exp,
+    })),
+  road: (includeDetails: boolean) => ({
+    stage_count: constant.ROAD_STAGE_COUNT_PER_IDOL,
+    stars_per_stage: constant.ROAD_STARS_PER_STAGE,
+    ...(includeDetails && { milestones: data.IDOL_ROAD_REWARD_MILESTONES }),
+  }),
+  other_tasks: (includeDetails: boolean) =>
+    data.OTHER_EXPERIENCE_TRACKERS.map((entry) => ({
+      id: entry.id,
+      title: i18n.t(entry.titleKey),
+      ...(includeDetails && { milestones: entry.milestones }),
+    })),
+  production_rewards: (includeDetails: boolean) =>
+    includeDetails
+      ? data.PRODUCTION_RUN_REWARD_ADJUSTMENTS
+      : data.PRODUCTION_RUN_REWARD_ADJUSTMENTS.map((entry) => ({ id: entry.id, title: i18n.t(entry.titleKey) })),
+}
+
 /**
  * 共通の実行contextから達成記録の読み取り・更新ツールを組み立てる
  * @param context 最新runtime・エラー・Undoを共有するアプリ全体の窓口
@@ -104,62 +158,50 @@ export function createAchievementTools(context: WebMcpToolFactoryContext): WebMc
   const invalidInput = () =>
     context.createToolError(webMcp.WebMcpErrorCode.InvalidInput, i18n.t('webmcp.messages.achievement_invalid'))
   return [
-    {
+    withOptionalDetails({
       name: webMcp.WebMcpToolName.GetAchievementCatalog,
       title: i18n.t('webmcp.tools.get_achievement_catalog.title'),
       description: i18n.t('webmcp.tools.get_achievement_catalog.description'),
-      inputSchema: achievementReadSchema,
+      inputSchema: {
+        ...achievementReadSchema,
+        properties: {
+          ...achievementReadSchema.properties,
+          [webMcp.WebMcpSchemaField.Section]: { type: 'string', enum: Object.keys(catalogSections) },
+        },
+      },
       annotations: readOnlyAnnotations,
-      execute: (input) => {
+      execute: ({ section, ...input }, includeDetails) => {
         const id = getReadId(getRuntime(), input)
         if (!id) return invalidInput()
-        const idol = data.IDOL_ACHIEVEMENTS.find((entry) => entry.id === id)
+        const selected = Object.entries(catalogSections).filter(([key]) => section === undefined || key === section)
+        if (!selected.length) return invalidInput()
         return {
           [webMcp.WebMcpSchemaField.IdolId]: id,
-          idols: data.IDOL_ACHIEVEMENTS.map((entry) => ({ id: entry.id, name: i18n.t(entry.nameKey) })),
-          production: data.PRODUCTION_ACHIEVEMENTS.map((entry) => ({
-            id: entry.id,
-            title: i18n.t(entry.titleKey),
-            milestones: entry.milestones,
-          })),
-          idol: idol?.trackers.map((entry) => ({
-            metric: entry.metric,
-            title: i18n.t(entry.titleKey),
-            milestones: getIdolAchievementMilestones(entry),
-          })),
-          p_idol_cards: data.P_IDOLS.filter((entry) => entry.idolId === id),
-          p_idol_conditions: data.P_IDOL_CARD_ACHIEVEMENTS.map((entry) => ({
-            id: entry.id,
-            title: i18n.t(entry.titleKey),
-            exp: entry.exp,
-          })),
-          road: {
-            stage_count: constant.ROAD_STAGE_COUNT_PER_IDOL,
-            stars_per_stage: constant.ROAD_STARS_PER_STAGE,
-            milestones: data.IDOL_ROAD_REWARD_MILESTONES,
-          },
-          other_tasks: data.OTHER_EXPERIENCE_TRACKERS.map((entry) => ({
-            id: entry.id,
-            title: i18n.t(entry.titleKey),
-            milestones: entry.milestones,
-          })),
-          production_rewards: data.PRODUCTION_RUN_REWARD_ADJUSTMENTS,
+          ...Object.fromEntries(selected.map(([key, read]) => [key, read(includeDetails, id)])),
         }
       },
-    },
-    {
+    }),
+    withOptionalDetails({
       name: webMcp.WebMcpToolName.GetAchievementState,
       title: i18n.t('webmcp.tools.get_achievement_state.title'),
       description: i18n.t('webmcp.tools.get_achievement_state.description'),
       inputSchema: achievementReadSchema,
       annotations: readOnlyAnnotations,
-      execute: (input) => {
+      execute: (input, includeDetails) => {
         const runtime = getRuntime()
         const id = getReadId(runtime, input)
         if (!id) return invalidInput()
 
         const snapshot = runtime.getAchievementSnapshot()
         const summary = runtime.getAchievementSummary(id).value
+        if (!includeDetails) {
+          return {
+            [webMcp.WebMcpSchemaField.IdolId]: id,
+            revision: snapshot.revision,
+            digest: snapshot.digest,
+            summary: createProgressSummary(summary, snapshot.value.producerLevel),
+          }
+        }
         const cardIds = new Set(data.P_IDOLS.filter((card) => card.idolId === id).map(({ id: cardId }) => cardId))
         const idolAchievementEarnedExp = summary.idolProgress.reduce((total, item) => total + item.earnedExp, 0)
         const idolAchievementTotalExp = summary.idolProgress.reduce((total, item) => total + item.totalExp, 0)
@@ -229,7 +271,7 @@ export function createAchievementTools(context: WebMcpToolFactoryContext): WebMc
           },
         }
       },
-    },
+    }),
     {
       name: webMcp.WebMcpToolName.UpdateAchievementProgress,
       title: i18n.t('webmcp.tools.update_achievement_progress.title'),
@@ -268,14 +310,7 @@ export function createAchievementTools(context: WebMcpToolFactoryContext): WebMc
           updated: getAppliedAchievementCommand(command, result.value),
           revision: result.revision,
           digest: result.digest,
-          summary: {
-            totalEarnedExp: summary.totalEarnedExp,
-            totalAvailableExp: summary.totalAvailableExp,
-            producerLevel: summary.currentProducerLevel.currentLevel,
-            expToNextLevel: summary.currentProducerLevel.remainingExpToNextLevel,
-            targetLevel: result.value.producerLevel,
-            expToTargetLevel: summary.levelProgress.expToTargetLevel,
-          },
+          summary: createProgressSummary(summary, result.value.producerLevel),
         }
       },
     },

@@ -338,7 +338,7 @@ function getRunLabel(): string {
   if (!process.env.GITHUB_RUN_ID) return 'ローカル実行'
 
   const attempt = process.env.GITHUB_RUN_ATTEMPT
-  return attempt ? `Run #${process.env.GITHUB_RUN_ID}（試行 ${attempt}）` : `Run #${process.env.GITHUB_RUN_ID}`
+  return attempt ? `実行 #${process.env.GITHUB_RUN_ID}（試行 ${attempt}）` : `実行 #${process.env.GITHUB_RUN_ID}`
 }
 
 /** 画面比較の状態を検証の成否と別に表示する */
@@ -367,7 +367,7 @@ function createCommentBody(summary: CommentSummary, includeImageAttachments: boo
     summaryMarker,
     '# 画面回帰テスト',
     '',
-    `実行: ${getRunLabel()}`,
+    getRunLabel(),
     '',
     `画面比較: ${describeVisualOutcome(summary)}`,
     `検証結果: ${describeValidationOutcome(summary.validation)}`,
@@ -388,7 +388,7 @@ function createCommentBody(summary: CommentSummary, includeImageAttachments: boo
 
     if (summary.omittedVisualChangeCount > 0) {
       lines.push(
-        `画像は最大${maxAttachedImages}枚まで掲載し、差分画像がある場合はBase／Headの隣に表示します。\n省略した${summary.omittedVisualChangeCount}件もテキストで記載します。`,
+        `画像は最大${maxAttachedImages}枚まで掲載し、差分画像がある場合は変更前／変更後の隣に表示します。\n省略した${summary.omittedVisualChangeCount}件もテキストで記載します。`,
         '',
       )
       for (const change of summary.omittedVisualChanges) lines.push(formatOmittedVisualChange(change))
@@ -448,9 +448,9 @@ function createCommentBody(summary: CommentSummary, includeImageAttachments: boo
   if (summary.e2e) {
     const executed = summary.e2e.total - summary.e2e.skipped
     const skipped = summary.e2e.skipped > 0 ? ` · ${summary.e2e.skipped} 件スキップ` : ''
-    lines.push(`E2E: ${summary.e2e.passed}/${executed} 件成功${skipped}`, '')
+    lines.push(`操作テスト ${summary.e2e.passed}/${executed} 件成功${skipped}`, '')
   }
-  if (runUrl) lines.push(`[Actionsの実行結果](${runUrl})`, '')
+  if (runUrl) lines.push(`[実行結果の詳細](${runUrl})`, '')
 
   if (!includeImageAttachments && summary.totalVisualChangeCount > 0) {
     lines.push('比較画像は添付されていません。Actions の設定を確認してください。', '')
@@ -483,11 +483,11 @@ function createCommentBody(summary: CommentSummary, includeImageAttachments: boo
         `### 差分あり · ${escapeHtml(title)}`,
         `端末: ${deviceLabel}${changedRatio}`,
         '',
-        '| Base | Head | 差分（赤） |',
+        '| 変更前 | 変更後 | 差分（赤） |',
         '| --- | --- | --- |',
       )
       lines.push(
-        `| ${createImageCell(change.baseImage, `${imageTitle} base`, includeImageAttachments)} | ${createImageCell(change.headImage, `${imageTitle} head`, includeImageAttachments)} | ${createImageCell(change.diffImage, `${imageTitle} diff`, includeImageAttachments)} |`,
+        `| ${createImageCell(change.baseImage, `${imageTitle} 変更前`, includeImageAttachments)} | ${createImageCell(change.headImage, `${imageTitle} 変更後`, includeImageAttachments)} | ${createImageCell(change.diffImage, `${imageTitle} 差分`, includeImageAttachments)} |`,
         '',
       )
     }

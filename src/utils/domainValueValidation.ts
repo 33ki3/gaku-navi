@@ -7,7 +7,7 @@
 import * as constant from '../constant'
 import type { ParameterValues } from '../types/card'
 import * as enums from '../types/enums'
-import { isEnumValue, isFiniteNumber, isRecord } from './valueValidation'
+import { isEnumValue, isFiniteNumber, isNonNegativeSafeInteger, isRecord } from './valueValidation'
 
 /**
  * Vo・Da・Vi の3値がすべて有限数か判定する
@@ -18,6 +18,16 @@ import { isEnumValue, isFiniteNumber, isRecord } from './valueValidation'
 export function isParameterValues(value: unknown): value is ParameterValues {
   // オブジェクトであることと、Vo/Da/Viの3軸が有限数であることを同時に確認する
   return isRecord(value) && isFiniteNumber(value.vocal) && isFiniteNumber(value.dance) && isFiniteNumber(value.visual)
+}
+
+/**
+ * 画面で指定できるVo・Da・Viの3値だけがあるか判定する
+ *
+ * @param value - 点数設定または最適編成の入力
+ * @returns 3軸が有限数で、追加のキーを含まない場合にtrue
+ */
+export function isExactParameterValues(value: unknown): value is ParameterValues {
+  return isParameterValues(value) && Object.keys(value).length === 3
 }
 
 /**
@@ -35,6 +45,9 @@ export function isEnumArray<T extends Readonly<Record<string, string | number>>>
   return Array.isArray(value) && value.every((item) => isEnumValue(item, enumValues))
 }
 
+/** 計算専用のIDを含むすべての選択肢を保存値とWASM出力の検証で共有する */
+const actionIds: ReadonlySet<string> = new Set(Object.values(enums.ActionIdType))
+
 /**
  * アクションID専用の型ガード。呼び出し元で同じ選択肢判定を重複させない
  *
@@ -43,7 +56,7 @@ export function isEnumArray<T extends Readonly<Record<string, string | number>>>
  */
 export function isActionId(value: unknown): value is enums.ActionIdType {
   // 複数の保存経路で同じアクションID判定を再利用する
-  return isEnumValue(value, enums.ActionIdType)
+  return typeof value === 'string' && actionIds.has(value)
 }
 
 /**
@@ -58,11 +71,7 @@ export function isActionCountRecord(value: unknown): value is Partial<Record<enu
   return Object.entries(value).every(
     ([actionId, count]) =>
       // 回数調整の保存値なので、既知のアクションと安全な整数だけを受け入れる
-      isEnumValue(actionId, enums.ActionIdType) &&
-      typeof count === 'number' &&
-      Number.isSafeInteger(count) &&
-      count >= 0 &&
-      count <= constant.ACTION_COUNT_MAX,
+      isActionId(actionId) && isNonNegativeSafeInteger(count) && count <= constant.ACTION_COUNT_MAX,
   )
 }
 

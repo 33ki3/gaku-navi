@@ -5,7 +5,9 @@ import { gunzipSync } from 'node:zlib'
 import {
   escapeLineupCell as escapeCell,
   parameterTypeLabels,
+  planLabel,
   renderLineupTable,
+  scoreGuide,
   parameterTypeLabel as typeLabel,
   uncapLabel,
 } from './lineupSummary.js'
@@ -108,7 +110,7 @@ function lessonCountLabel(value: unknown): string {
 function conditionLabel(result: JsonRecord): { scenario: string; variant: string; plan: string; label: string } {
   const scenario = typeof result.scenario === 'string' ? result.scenario : '不明'
   const variant = typeof result.variant === 'string' ? result.variant : '条件不明'
-  const plan = typeof result.plan === 'string' ? result.plan : 'プラン不明'
+  const plan = planLabel(result.plan)
   const lessonCounts = lessonCountLabel(result.lessonCounts)
   const classType = typeLabel(result.classType)
   const splitMode = result.hifLessonSplitSub === true ? '半分割' : result.hifLessonSplitSub === false ? 'サブ指定' : ''
@@ -129,12 +131,22 @@ function scoreFor(result: JsonRecord): number {
 }
 
 function statusLabel(value: unknown, nonBlocking = false): string {
-  if (nonBlocking) return `⚠️ non-blocking (${typeof value === 'string' ? value : 'unknown'})`
-  if (value === 'optimal') return '✅ optimal'
-  if (value === 'recovered') return '⚠️ recovered'
-  if (value === 'non_optimal') return '❌ non_optimal'
-  if (value === 'unknown') return '❓ unknown'
-  return `❌ ${typeof value === 'string' ? value : 'unknown status'}`
+  const labels: Record<string, string> = {
+    optimal: '✅ 最適',
+    non_optimal: '❌ より高い編成あり',
+    unknown: '❓ 判定不能',
+    preview: '候補確認',
+    error: '❌ 検証エラー',
+    invalid_input: '❌ 入力形式エラー',
+    invalid_candidate: '❌ 編成条件違反',
+    score_mismatch: '❌ 点数不一致',
+    model_invalid: '❌ 検証モデル不正',
+    no_legal_lineup: '❌ 編成不可',
+    solver_error: '❌ 最適化処理エラー',
+  }
+  const label = typeof value === 'string' ? labels[value] : undefined
+  if (nonBlocking) return value === 'non_optimal' ? '⚠️ より高い編成あり（参考）' : '⚠️ 判定不能（参考）'
+  return label ?? '❓ 状態不明'
 }
 
 function theoryScore(result: JsonRecord): number | undefined {
@@ -235,7 +247,7 @@ function renderLineupDetails(results: JsonRecord[], title: string): string {
     '',
     ...rows.flatMap((result) => {
       const { label, plan } = conditionLabel(result)
-      const status = statusLabel(result.status)
+      const status = statusLabel(result.status, result.kind === 'randomized' && result.nonBlocking === true)
       const appScore = firstNumber(result.candidateScore)
       const solverScore = theoryScore(result)
       return [
@@ -369,53 +381,22 @@ function statusSummary(results: JsonRecord[]): string {
   )
 }
 
-function candidatePoolLabel(attempt: JsonRecord): string {
-  const candidatePool = attempt.candidatePool
-  if (!isRecord(candidatePool)) return '—'
-  return `${firstNumber(candidatePool.afterSafePruning) ?? '—'}/${firstNumber(candidatePool.beforeSafePruning) ?? '—'}`
-}
-
-function candidateScoreLabel(attempt: JsonRecord): string {
-  const candidateScore = firstNumber(attempt.candidateScore)
-  const theoryScore = firstNumber(attempt.bestKnownScore, attempt.optimalScore)
-  if (candidateScore === undefined || theoryScore === undefined) return '—'
-  const difference = theoryScore - candidateScore
-  return `${candidateScore}→${theoryScore}（差 ${difference >= 0 ? '+' : ''}${difference}）`
-}
-
-function renderCandidateLimitRetries(results: JsonRecord[]): string[] {
-  const retries = results.flatMap((result) => {
-    if (!isRecord(result.candidateLimitRetry)) return []
-    const { initial, retry, recovered, nonBlocking } = result.candidateLimitRetry
-    if (!isRecord(initial) || !isRecord(retry)) return []
-    return [{ result, initial, retry, recovered: recovered === true, nonBlocking: nonBlocking === true }]
-  })
-  const recoveredCount = retries.filter(({ recovered }) => recovered).length
-  const nonBlockingCount = retries.filter(({ nonBlocking }) => nonBlocking).length
-  const initialLimit = firstNumber(retries[0]?.initial.candidateLimit)
-  const retryLimit = firstNumber(retries[0]?.retry.candidateLimit)
-  const title =
-    initialLimit === undefined || retryLimit === undefined
-      ? '候補上限を増やした再試行'
-      : `候補上限${initialLimit}→${retryLimit}の再試行`
-  const summary =
-    retries.length === 0
-      ? '候補上限を増やした再試行の対象はありません。'
-      : `${initialLimit}枚で不一致になったランダムケース: ${retries.length}件（recovered: ${recoveredCount} / non-blocking: ${nonBlockingCount} / retry failed: ${retries.length - recoveredCount - nonBlockingCount}）`
-  const lines = [`### ${title}`, summary]
-  if (retries.length === 0) return lines
-
-  lines.push(
-    '',
-    `| 条件 | プラン | seed | ${initialLimit ?? '—'}枚: 候補数・点数 | ${initialLimit ?? '—'}枚の状態 | ${retryLimit ?? '—'}枚: 候補数・点数 | ${retryLimit ?? '—'}枚の状態 |`,
-    '| --- | --- | --- | --- | --- | --- | --- |',
-  )
-  for (const { result, initial, retry, recovered, nonBlocking } of retries) {
-    const { label, plan } = conditionLabel(result)
-    const seed = typeof initial.runSeed === 'string' ? initial.runSeed : 'unknown'
-    const retryStatus = recovered ? 'recovered' : String(retry.status ?? 'unknown')
+/** アプリの編成探索とCP-SATの最適性証明は独立して計測する */
+function renderTimings(results: JsonRecord[]): string[] {
+  const lines: string[] = []
+  for (const [key, label] of [
+    ['appOptimizerElapsedMs', 'Rust/WASM の編成探索'],
+    ['solverElapsedMs', 'CP-SAT の最適性証明'],
+  ]) {
+    const times = results
+      .map((row) => row[key])
+      .filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms))
+      .sort((a, b) => a - b)
+    if (!times.length) continue
+    const middle = Math.floor(times.length / 2)
+    const median = times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2
     lines.push(
-      `| ${escapeCell(label)} | ${escapeCell(plan)} | ${escapeCell(seed)} | ${initial.candidateLimit ?? '—'}枚 / ${candidatePoolLabel(initial)} / ${candidateScoreLabel(initial)} | ${statusLabel(initial.status)} | ${retry.candidateLimit ?? '—'}枚 / ${candidatePoolLabel(retry)} / ${candidateScoreLabel(retry)} | ${statusLabel(retryStatus, nonBlocking)} |`,
+      `- ${label}（${times.length}件）は中央値 ${median.toFixed(1)} ms、最長 ${times[times.length - 1].toFixed(1)} ms`,
     )
   }
   return lines
@@ -436,7 +417,7 @@ function renderReport(
   if (!forPrComment && process.env.GITHUB_RUN_ID && process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY) {
     const attempt = process.env.GITHUB_RUN_ATTEMPT ? `（試行 ${process.env.GITHUB_RUN_ATTEMPT}）` : ''
     const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-    lines.push('', `実行: [Run #${process.env.GITHUB_RUN_ID}${attempt}](${runUrl})`)
+    lines.push('', `[実行 #${process.env.GITHUB_RUN_ID}${attempt}](${runUrl})`)
   }
   const fixedResults = results.filter((result) => result.kind !== 'randomized')
   const randomizedResults = results.filter((result) => result.kind === 'randomized')
@@ -448,9 +429,9 @@ function renderReport(
     '<summary>結果の見方</summary>',
     '',
     '- 最適編成はアプリの探索結果、理論編成はCP-SATの結果です。',
-    '- ✅ optimalは最適性が証明されたケース、❌ non_optimalはより高得点の編成が見つかったケース、❓ unknownは判定不能です。⚠️ recoveredは再試行で最適値に一致、⚠️ non-blockingはランダムケースの不一致・未証明を警告として記録した状態です。',
-    '- ランダムケースの不一致・未証明は必須チェックを止めません。固定4凸ケースの不一致・未証明と、Solverやモデルのエラーは失敗します。',
-    '- 各条件はSense・Logic・Anomalyの3プランで検証します。カード点は本体点と編成内連携点の合計、総合点には初期パラ・パラボなども含みます。',
+    '- 「最適」は最高点を確認できた編成です。「判定不能」は最高点を証明できなかったことを示します。',
+    '- ランダム検証の不一致・未証明は参考情報です。固定4凸での不一致・未証明や検証処理のエラーは失敗として扱います。',
+    '- ' + scoreGuide,
     '- 点数順位と採用回数は固定4凸・ランダム検証で別集計し、採用回数にはレンタル枠も含みます。',
     '</details>',
   )
@@ -491,6 +472,8 @@ function renderReport(
     lines.push('', '固定4凸の検証結果はありません。')
   }
 
+  lines.push('', ...renderTimings(results))
+
   lines.push(
     '',
     '<details>',
@@ -502,7 +485,6 @@ function renderReport(
     '',
     renderRandomizedScheduleSettings(randomizedResults),
     '',
-    ...renderCandidateLimitRetries(randomizedResults),
   )
   if (randomizedResults.length > 0) {
     lines.push(

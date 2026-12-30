@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { dirname, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 import { describe, expect, it } from 'vitest'
 
@@ -28,6 +29,8 @@ import {
   createSeededRandom,
   createSeededSharedInitialParams,
   createSeededSharedParamBonusPercent,
+  optimizerRandomRounds,
+  optimizerRoundSeed,
   randomIntegerInRange,
   seededOptimizerSettingRanges,
 } from '../../../tests/fixtures/seededOptimizerRandom'
@@ -42,7 +45,7 @@ import { mergeScheduleCounts, normalizeScoreSettingsDerived } from '../../utils/
 import { getLockedRentalCardName } from '../../utils/unitCardSelection'
 import { createUnitScoringContext } from '../../utils/unitOptimizer/unitScoringContext'
 import { runUnitOptimizerWasm } from '../../utils/unitOptimizer/unitOptimizerWasm'
-import { isEnumValue } from '../../utils/valueValidation'
+import { isEnumValue, isRecord } from '../../utils/valueValidation'
 import { type CpSatCandidate, prepareCpSatCandidates } from './cpSatCandidates'
 import { isNonBlockingRandomizedResult } from './cpSatMatrixPolicy'
 import { CandidateMode, CpSatStatus, OptimizerCaseKind } from './enums'
@@ -297,6 +300,8 @@ interface OptimizerMatrixCase {
   plan: (typeof plans)[number]
   /** 固定4凸対照か、凸数なども散らすランダム条件か */
   kind: OptimizerCaseKind
+  /** 同じ育成設定・所持状況を使うランダム条件の組番号。固定条件では省略する */
+  round?: number
 }
 
 describe('CP-SATの必須チェックの判定', () => {
@@ -372,7 +377,9 @@ function buildSharedRandomVariants(seed: string): Record<OptimizerShard, Variant
 /** HIFの全レッスン配分方向と初の各条件を固定対照で検証し、全シャードに共通のランダム条件を加える */
 function buildOptimizerMatrixCases(seed: string): OptimizerMatrixCase[] {
   const variants = buildVariants()
-  const randomizedVariants = buildSharedRandomVariants(seed)
+  const randomizedVariants = Array.from({ length: optimizerRandomRounds }, (_, index) =>
+    buildSharedRandomVariants(optimizerRoundSeed(seed, index + 1)),
+  )
   return optimizerShards.flatMap((shard) => {
     // 全shard候補には固定対照に使う条件と、ランダム条件だけで使うサブ指定条件の両方がある
     const allShardVariants = variants.filter((variant) => getOptimizerShard(variant) === shard)
@@ -384,19 +391,20 @@ function buildOptimizerMatrixCases(seed: string): OptimizerMatrixCase[] {
     )
     if (fixedControlVariants.length === 0) throw new Error(`No 4凸 control variants match ${shard}`)
 
-    // 属性・授業条件は実行全体で固定し、shardごとにレッスン回数だけ変える
-    const randomizedVariant = randomizedVariants[shard]
-    if (getOptimizerShard(randomizedVariant) !== shard) {
-      throw new Error(`Randomized variant ${randomizedVariant.label} does not belong to ${shard}`)
-    }
-
     const cases: OptimizerMatrixCase[] = [
       ...fixedControlVariants.flatMap((variant) =>
         plans.map((plan) => ({ variant, plan, kind: OptimizerCaseKind.AllFourControl })),
       ),
-      ...plans.map((plan) => ({ variant: randomizedVariant, plan, kind: OptimizerCaseKind.Randomized })),
+      // 1組の中では属性・授業条件を共有し、シャードごとにレッスン回数だけを変える
+      ...randomizedVariants.flatMap((byShard, index) => {
+        const variant = byShard[shard]
+        if (getOptimizerShard(variant) !== shard) {
+          throw new Error(`Randomized variant ${variant.label} does not belong to ${shard}`)
+        }
+        return plans.map((plan) => ({ variant, plan, kind: OptimizerCaseKind.Randomized, round: index + 1 }))
+      }),
     ]
-    const expectedCaseCount = (fixedControlVariants.length + 1) * plans.length
+    const expectedCaseCount = (fixedControlVariants.length + optimizerRandomRounds) * plans.length
     if (cases.length !== expectedCaseCount) {
       throw new Error(`Expected ${expectedCaseCount} cases in ${shard}, got ${cases.length}`)
     }
@@ -490,8 +498,7 @@ function addUncapsToLineup(
     const card = payload.cards.find((candidate) => candidate.id === member.cardId)
     if (!card || typeof score !== 'number') return { ...member, uncap }
     // CP-SATのカード点は連携込み・パラボ抜き。表示時だけWASMの単体パラボを加える
-    const parameterBonus = card.parameterBonus
-    return { ...member, uncap, cardScore: score + parameterBonus, parameterBonus }
+    return { ...member, uncap, cardScore: score + card.parameterBonus }
   })
 }
 
@@ -1222,64 +1229,53 @@ function makePayload(input: OptimizeInput, result: OptimizerMatrixResult) {
   }
 }
 
-/** JSON入力をPythonのVerifierへ送り、標準出力の判定結果を返す
- *
- * Python環境は明示指定、リポジトリ内venv、PATH上のpython3の順で選び、制限時間を超えたら終了する
- *
- * @param payload CP-SATの編成条件、カード候補、アプリ基準編成
- * @returns VerifierがJSONで返す最適性判定
- * @throws Python起動、タイムアウト、またはVerifier出力をJSONとして読めない場合
- */
-function runVerifier(payload: ReturnType<typeof makePayload>): Promise<Record<string, unknown>> {
+/** ワーカーごとにPythonを1回起動し、OR-Toolsの読み込みだけを再利用する */
+function startVerifier() {
   const localPython = resolve(
     process.cwd(),
     process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python',
   )
   const python = process.env.PYTHON_BIN ?? (existsSync(localPython) ? localPython : 'python3')
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(python, [verifierPath], { stdio: ['pipe', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    let timedOut = false
-    const timeout = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGKILL')
-    }, verificationTimeoutMs + 30_000)
+  const child = spawn(python, [verifierPath, '--stream'])
+  const timeoutMs = verificationTimeoutMs + verifierProcessGracePeriodMs
+  let stderr = ''
+  let failure: Error | undefined
+  let responseBytes = 0
+  function abort(error: Error) {
+    failure ??= error
+    child.kill('SIGKILL')
+  }
 
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      stdout += chunk
-      if (stdout.length > 5 * 1024 * 1024) child.kill('SIGKILL')
-    })
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk
-    })
-    child.on('error', (error) => {
-      clearTimeout(timeout)
-      rejectPromise(error)
-    })
-    child.on('close', (exitCode, signal) => {
-      clearTimeout(timeout)
-      if (timedOut) {
-        rejectPromise(new Error(`CP-SAT verifier process exceeded ${verificationTimeoutMs + 30_000} ms`))
-        return
-      }
-      if (!stdout.trim()) {
-        rejectPromise(new Error(stderr || `CP-SAT verifier produced no output (exit=${exitCode}, signal=${signal})`))
-        return
-      }
-      try {
-        resolvePromise(JSON.parse(stdout) as Record<string, unknown>)
-      } catch (error) {
-        rejectPromise(new Error(`Unable to parse CP-SAT verifier output: ${String(error)}\n${stderr}`))
-      }
-    })
-    child.stdin.on('error', (error) => {
-      if ((error as NodeJS.ErrnoException).code !== 'EPIPE') rejectPromise(error)
-    })
-    child.stdin.end(JSON.stringify(payload))
+  child.on('error', abort)
+  child.stdin.on('error', abort)
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096)
   })
+  child.stdout.on('data', (chunk: Buffer) => {
+    responseBytes += chunk.length
+    if (responseBytes > 5 * 1024 * 1024) abort(new Error('CP-SATの出力が5 MiBを超えました'))
+  })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+
+  return {
+    // 1件の応答を受け取るまで同じプロセスに次の入力を渡さない
+    async verify(payload: ReturnType<typeof makePayload>) {
+      const timeout = setTimeout(() => abort(new Error(`CP-SATが制限時間 ${timeoutMs} ms を超えました`)), timeoutMs)
+      try {
+        responseBytes = 0
+        child.stdin.write(JSON.stringify(payload) + '\n')
+        const line = await lines.next()
+        if (failure) throw failure
+        if (line.done) throw new Error(stderr || 'CP-SATの応答がありません')
+        const output: unknown = JSON.parse(line.value)
+        if (!isRecord(output) || typeof output.status !== 'string') throw new Error('CP-SATの応答が不正です')
+        return output
+      } finally {
+        clearTimeout(timeout)
+      }
+    },
+    close: () => child.stdin.end(),
+  }
 }
 
 /** 実カード全件からアプリ基準を生成し、各条件の最適性をCP-SATで検証する */
@@ -1311,7 +1307,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       // ケース絞り込み時に、seed付きマトリクス外の任意条件も指定できるよう全Variantを用意する
       const variants = buildVariants()
       // 例: variant.label=Vo7Da1_半分割 (scenario=HIF, lessonCounts={vocal:7,dance:1}, classType=visual), plan=Sense, kind=all_four_control
-      // hif-7-1はこの形式で固定18件+seedで選ぶVariantの3プラン=21件。凸数・点数・予定の値はverifyJobで別に作る。
+      // 各シャードで固定18件に加え、ランダム10組をそれぞれ3プランで検証する。
       // CASE_FILTERを指定した場合は、variant名とplanが一致する行だけを選ぶ。
       const selectedCases = optimizerMatrixCases.filter(({ variant, plan }) => {
         if (matrixShard && getOptimizerShard(variant) !== matrixShard) return false
@@ -1330,31 +1326,18 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           requestedPlan &&
           (!matrixShard || getOptimizerShard(requestedVariant) === matrixShard)
         ) {
-          selectedCases.push({ variant: requestedVariant, plan: requestedPlan, kind: OptimizerCaseKind.Randomized })
+          selectedCases.push({
+            variant: requestedVariant,
+            plan: requestedPlan,
+            kind: OptimizerCaseKind.Randomized,
+            round: 1,
+          })
         }
       }
       if (selectedCases.length === 0) throw new Error(`No optimizer case matches ${caseFilter ?? 'the matrix'}`)
       if (!normalizedCaseFilter) expect(selectedCases).toHaveLength(matrixCaseCount)
 
-      const randomizedVariants = [
-        ...optimizerMatrixCases
-          .filter(({ kind }) => kind === OptimizerCaseKind.Randomized)
-          .map(({ variant }) => variant),
-        ...selectedCases.filter(({ kind }) => kind === OptimizerCaseKind.Randomized).map(({ variant }) => variant),
-      ]
-      const randomizedScheduleProfiles = new Map<
-        string,
-        {
-          scheduleSelections: Record<number, enums.ActivityIdType>
-          difficulty: enums.DifficultyType
-          scheduleCounts: ActionCounts
-        }
-      >()
-      const getRandomizedScheduleProfile = (variant: Variant) => {
-        const key = `${variant.scenario}:${variant.label}`
-        const existing = randomizedScheduleProfiles.get(key)
-        if (existing) return existing
-
+      function createRandomizedScheduleProfile(variant: Variant, seed: string) {
         const variantScheduleSelections = applyScheduleVariant(
           variant.scenario === enums.ScenarioType.Hif ? storedSchedule.hif : storedScore.scheduleSelections,
           variant,
@@ -1367,7 +1350,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
               variant.scenario,
               difficulty,
               variant.hifLessonSplitSub ?? storedScore.hifLessonSplitSub,
-              `${matrixRunSeed}:schedule`,
+              `${seed}:schedule`,
             )
           : variantScheduleSelections
         const baseScoreSettings = normalizeScoreSettingsDerived({
@@ -1381,47 +1364,54 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           { ...baseScoreSettings, useScheduleLimits: true },
           getScheduleData(variant.scenario, difficulty),
         )
-        const profile = { scheduleSelections, difficulty, scheduleCounts }
-        randomizedScheduleProfiles.set(key, profile)
-        return profile
+        return { scheduleSelections, scheduleCounts }
       }
 
-      const uniqueRandomizedVariants = [
-        ...new Map(randomizedVariants.map((variant) => [`${variant.scenario}:${variant.label}`, variant])).values(),
-      ]
-      const allRandomizedScheduleProfiles = uniqueRandomizedVariants.map(getRandomizedScheduleProfile)
-      if (allRandomizedScheduleProfiles.length === 0) {
-        throw new Error('No randomized schedule profiles were generated')
-      }
-      const commonScheduleMaximumCounts: Partial<Record<enums.ActionIdType, number>> = {
-        [enums.ActionIdType.Exam15]: Math.min(
-          ...allRandomizedScheduleProfiles.map(({ scheduleCounts }) => scheduleCounts[enums.ActionIdType.ExamEnd] ?? 0),
-        ),
-        [enums.ActionIdType.SpLesson20]: Math.min(
-          ...allRandomizedScheduleProfiles.map(
-            ({ scheduleCounts }) => scheduleCounts[enums.ActionIdType.SpLesson] ?? 0,
+      // 組ごとに全シャードの予定を先に作り、どの配分でも選べる範囲から共通の回数を引く
+      const randomizedSchedules = new Map<Variant, ReturnType<typeof createRandomizedScheduleProfile>>()
+      const randomizedProfiles = Array.from({ length: optimizerRandomRounds }, (_, index) => {
+        const round = index + 1
+        const runSeed = optimizerRoundSeed(matrixRunSeed, round)
+        const variants = new Set(
+          [...optimizerMatrixCases, ...selectedCases]
+            .filter((entry) => entry.round === round)
+            .map(({ variant }) => variant),
+        )
+        const allRandomizedScheduleProfiles = [...variants].map((variant) => {
+          const schedule = createRandomizedScheduleProfile(variant, runSeed)
+          randomizedSchedules.set(variant, schedule)
+          return schedule
+        })
+        const commonScheduleMaximumCounts: Partial<Record<enums.ActionIdType, number>> = {
+          [enums.ActionIdType.Exam15]: Math.min(
+            ...allRandomizedScheduleProfiles.map(
+              ({ scheduleCounts }) => scheduleCounts[enums.ActionIdType.ExamEnd] ?? 0,
+            ),
           ),
-        ),
-      }
-      const sharedSettingsSeed = `${matrixRunSeed}:shared-settings`
-      const sharedUncapSeed = `${matrixRunSeed}:shared-uncaps`
-      const sharedCardUncaps = createSeededCardUncaps(sharedUncapSeed)
-      const sharedManualActionCounts = createRandomizedManualActionCounts(
-        createSeededRandom(`${sharedSettingsSeed}:action-counts`),
-        commonScheduleMaximumCounts,
-      )
-      const sharedInitialParams = createSeededSharedInitialParams(`${sharedSettingsSeed}:initial-params`)
-      const sharedParamBonusPercent = createSeededSharedParamBonusPercent(`${sharedSettingsSeed}:param-bonus`)
-      const sharedRandomProfile = {
-        runSeed: matrixRunSeed,
-        settingsSeed: sharedSettingsSeed,
-        uncapSeed: sharedUncapSeed,
-        manualActionCounts: sharedManualActionCounts,
-        initialParams: sharedInitialParams,
-        paramBonusPercent: sharedParamBonusPercent,
-        cardUncaps: sharedCardUncaps,
-      }
-      console.log(`CP-SAT shared randomized profile ${JSON.stringify(sharedRandomProfile)}`)
+          [enums.ActionIdType.SpLesson20]: Math.min(
+            ...allRandomizedScheduleProfiles.map(
+              ({ scheduleCounts }) => scheduleCounts[enums.ActionIdType.SpLesson] ?? 0,
+            ),
+          ),
+        }
+        const settingsSeed = `${runSeed}:shared-settings`
+        const uncapSeed = `${runSeed}:shared-uncaps`
+        return {
+          round,
+          runSeed,
+          settingsSeed,
+          uncapSeed,
+          manualActionCounts: createRandomizedManualActionCounts(
+            createSeededRandom(`${settingsSeed}:action-counts`),
+            commonScheduleMaximumCounts,
+          ),
+          initialParams: createSeededSharedInitialParams(`${settingsSeed}:initial-params`),
+          paramBonusPercent: createSeededSharedParamBonusPercent(`${settingsSeed}:param-bonus`),
+          cardUncaps: createSeededCardUncaps(uncapSeed),
+        }
+      })
+      const fixedCardUncaps = Object.fromEntries(AllCards.map(({ name }) => [name, enums.UncapType.Four]))
+      const cardByName = new Map(AllCards.map((card) => [card.name, card]))
 
       const resultKeys = new Set<string>()
       const reportPath = resolve(
@@ -1429,7 +1419,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           `tmp/optimizer-validation/cp-sat-optimizer-matrix-results${matrixShard ? `-${matrixShard}` : ''}.json`,
       )
       const failures: string[] = []
-      const jobs = selectedCases.flatMap(({ variant, plan, kind }, caseIndex) => {
+      const jobs = selectedCases.flatMap(({ variant, plan, kind, round }) => {
         const key = `${variant.scenario}:${variant.label}`
         // レポートの識別子は過去の実行結果と同じ表記で出力する
         const reportKind = kind === OptimizerCaseKind.AllFourControl ? 'all-four-control' : kind
@@ -1439,12 +1429,13 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             : [3, 4]
           : [undefined]
         // Vi主属性だけ2枚固定も含め、それ以外は3枚・4枚固定で比較する
-        return branchCounts.map((mainTypeCount, branchIndex) => {
-          const resultKey = `${key}:${plan.label}:${reportKind}${mainTypeCount === undefined ? '' : `:main-${mainTypeCount}`}`
+        return branchCounts.map((mainTypeCount) => {
+          const resultKey = `${key}:${plan.label}:${reportKind}${round ? `:round-${round}` : ''}${mainTypeCount === undefined ? '' : `:main-${mainTypeCount}`}`
           if (resultKeys.has(resultKey)) throw new Error(`Duplicate optimizer result: ${resultKey}`)
           resultKeys.add(resultKey)
           return {
-            index: caseIndex * branchCounts.length + branchIndex,
+            index: resultKeys.size - 1,
+            profile: round ? randomizedProfiles[round - 1] : undefined,
             resultKey,
             variant,
             plan,
@@ -1458,50 +1449,42 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
       const workerCount = Math.min(workerLimit, jobs.length)
       let nextJobIndex = 0
       let completedCount = 0
-      const loggedRandomizedSettingKeys = new Set<string>()
 
       // ケースごとの結果を都度保存し、途中終了しても完了分を確認できるようにする
       function writeReport() {
         mkdirSync(dirname(reportPath), { recursive: true })
         writeFileSync(
           reportPath,
-          JSON.stringify(
-            {
-              runSeed: matrixRunSeed,
-              runId: process.env.GITHUB_RUN_ID ?? null,
-              runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
-              commitSha: process.env.GITHUB_SHA ?? null,
-              randomizedProfile: sharedRandomProfile,
-              cases: caseResults.filter((entry): entry is Record<string, unknown> => entry !== undefined),
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            runSeed: matrixRunSeed,
+            runId: process.env.GITHUB_RUN_ID ?? null,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+            commitSha: process.env.GITHUB_SHA ?? null,
+            randomizedProfiles,
+            cases: caseResults.filter((entry): entry is Record<string, unknown> => entry !== undefined),
+          }),
         )
       }
       writeReport()
 
       /** 1ケースのRust/WASM結果を作り、同じ入力でCP-SATの最適性を調べる */
-      async function verifyJob(job: (typeof jobs)[number]) {
-        const { index, resultKey, variant, plan, kind, reportKind, mainTypeCount } = job
+      async function verifyJob(job: (typeof jobs)[number], runVerifier: ReturnType<typeof startVerifier>['verify']) {
+        const { index, resultKey, variant, plan, kind, reportKind, mainTypeCount, profile } = job
         const isAllFourControl = kind === OptimizerCaseKind.AllFourControl
-        const isRandomized = kind === OptimizerCaseKind.Randomized
-        const uncapSeed = isRandomized ? sharedUncapSeed : undefined
+        const uncapSeed = profile?.uncapSeed
         const uncapProfile = uncapSeed ? 'seeded-random-not-owned-to-4' : reportKind
-        const randomizedSettingsSeed = isRandomized ? sharedSettingsSeed : undefined
-        const cardUncaps = isRandomized
-          ? sharedCardUncaps
-          : Object.fromEntries(AllCards.map(({ name }) => [name, enums.UncapType.Four]))
-        const randomizedScheduleProfile = isRandomized ? getRandomizedScheduleProfile(variant) : undefined
+        const randomizedSettingsSeed = profile?.settingsSeed
+        const cardUncaps = profile?.cardUncaps ?? fixedCardUncaps
         let randomizedSettings: Record<string, unknown> | null = null
         try {
-          const variantScheduleSelections = applyScheduleVariant(
-            variant.scenario === enums.ScenarioType.Hif ? storedSchedule.hif : storedScore.scheduleSelections,
-            variant,
-          )
+          const scheduleSelections =
+            randomizedSchedules.get(variant)?.scheduleSelections ??
+            applyScheduleVariant(
+              variant.scenario === enums.ScenarioType.Hif ? storedSchedule.hif : storedScore.scheduleSelections,
+              variant,
+            )
           const difficulty =
             variant.scenario === enums.ScenarioType.Hif ? enums.DifficultyType.None : enums.DifficultyType.Legend
-          const scheduleSelections = randomizedScheduleProfile?.scheduleSelections ?? variantScheduleSelections
           const baseScoreSettings = normalizeScoreSettingsDerived({
             ...storedScore,
             scenario: variant.scenario,
@@ -1509,8 +1492,8 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             difficulty,
             scheduleSelections,
           })
-          const actionCounts = isRandomized
-            ? { ...storedScore.actionCounts, ...sharedManualActionCounts }
+          const actionCounts = profile
+            ? { ...storedScore.actionCounts, ...profile.manualActionCounts }
             : {
                 ...storedScore.actionCounts,
                 [enums.ActionIdType.PDrinkAcquire]:
@@ -1530,12 +1513,12 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             plan: plan.value,
             typeCountMin,
             typeCountMax,
-            initialParams: isRandomized
-              ? sharedInitialParams
-              : { ...randomCaseValueRanges.initialParams.baselineByScenario[variant.scenario] },
-            paramBonusPercent: isRandomized
-              ? sharedParamBonusPercent
-              : { ...randomCaseValueRanges.paramBonusPercent.baselineByScenario[variant.scenario] },
+            initialParams: profile?.initialParams ?? {
+              ...randomCaseValueRanges.initialParams.baselineByScenario[variant.scenario],
+            },
+            paramBonusPercent: profile?.paramBonusPercent ?? {
+              ...randomCaseValueRanges.paramBonusPercent.baselineByScenario[variant.scenario],
+            },
           }
           const input: OptimizeInput = {
             settings,
@@ -1544,10 +1527,10 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
             cardUncaps,
             cardCountCustom: customCounts,
             allCards: AllCards,
-            cardByName: new Map(AllCards.map((card) => [card.name, card])),
+            cardByName,
             excludedCardNames: settings.excludedCardNames,
           }
-          randomizedSettings = isRandomized
+          randomizedSettings = profile
             ? {
                 scheduleSelections: scoreSettings.scheduleSelections,
                 actionCounts: mergeScheduleCounts(scoreSettings, getScheduleData(variant.scenario, difficulty)),
@@ -1556,13 +1539,6 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
                 paramBonusPercent: settings.paramBonusPercent,
               }
             : null
-          const randomizedSettingLogKey = `${variant.scenario}:${variant.label}`
-          if (randomizedSettings && !loggedRandomizedSettingKeys.has(randomizedSettingLogKey)) {
-            loggedRandomizedSettingKeys.add(randomizedSettingLogKey)
-            console.log(
-              `CP-SAT randomized schedule ${scenarioLabels[variant.scenario]} ${variant.label}: ${JSON.stringify(randomizedSettings)}`,
-            )
-          }
           // アプリの探索と独立したCP-SATの証明を各1回実行し、所要時間も別々に記録する
           let evaluatedCombos = 0
           const optimizerStartedAt = performance.now()
@@ -1608,6 +1584,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           }
           caseResults[index] = {
             kind: reportKind,
+            round: profile?.round,
             runSeed: matrixRunSeed,
             scenario: scenarioLabels[variant.scenario],
             variant: variant.label,
@@ -1653,6 +1630,7 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
           failures.push(`${resultKey}: ${message}`)
           caseResults[index] = {
             kind: reportKind,
+            round: profile?.round,
             runSeed: matrixRunSeed,
             scenario: scenarioLabels[variant.scenario],
             variant: variant.label,
@@ -1676,10 +1654,25 @@ describeOptimizerMatrix('実データの最適編成をCP-SATで検証', () => {
 
       /** workerLimitを超えない数のワーカーで、未処理ケースを順に実行する */
       async function runWorker() {
-        while (nextJobIndex < jobs.length) {
-          const job = jobs[nextJobIndex]
-          nextJobIndex += 1
-          await verifyJob(job)
+        let verifier: ReturnType<typeof startVerifier> | undefined
+        async function runVerifier(payload: ReturnType<typeof makePayload>) {
+          verifier ??= startVerifier()
+          try {
+            return await verifier.verify(payload)
+          } catch (error) {
+            // タイムアウトやプロセス終了時は次のケースから新しいプロセスを使う
+            verifier.close()
+            verifier = undefined
+            throw error
+          }
+        }
+        try {
+          while (nextJobIndex < jobs.length) {
+            const job = jobs[nextJobIndex++]
+            await verifyJob(job, runVerifier)
+          }
+        } finally {
+          verifier?.close()
         }
       }
 
